@@ -399,7 +399,7 @@ struct APITests {
         #expect(uri == "mxc://host/a")
     }
 
-    @Test func traceRoutesMatchProjectAndMainTaskScopes() async throws {
+    @Test func traceRoutesUseTaskScope() async throws {
         let task = BoardTask(id:"blue/p/build",taskID:"build",projectID:"p",teamID:"blue",title:"Build",
                              projectTitle:"P",status:"completed",assignee:"",roomID:nil,summary:nil)
         let api = client { request in
@@ -407,14 +407,13 @@ struct APITests {
             #expect(request.url?.query == "team=blue")
             #expect(request.value(forHTTPHeaderField:"Authorization") == "Bearer test-token")
             #expect(request.timeoutInterval > 90)
-            if request.url?.path == "/prefix/api/v1/projects/p/tasks/build/traces" { return (200,#"{"route":"project"}"#) }
             #expect(request.url?.path == "/prefix/api/v1/tasks/build/traces")
             return (200,#"{"route":"main"}"#)
         }
         let main = try await api.taskTraces(session(),task:task,main:true)
         let project = try await api.taskTraces(session(),task:task,main:false)
         #expect(main.object?["route"] == .string("main"))
-        #expect(project.object?["route"] == .string("project"))
+        #expect(project.object?["route"] == .string("main"))
     }
 
     @Test func nodeHistoryExcludesMissingAndMismatchedResponsesAndKeepsLaterNodes() async throws {
@@ -581,39 +580,6 @@ struct APITests {
         for bad in ["$wrongRoom","$wrongID",".."] {
             await #expect(throws:APIError.self) { try await api.originalMessage(s,room:"!r:s",event:bad) }
         }
-    }
-
-    @Test func projectResultsUseDefaultArtifactAndDeliverablesUseDeclaredPath() async throws {
-        let workflow = try JSONDecoder().decode(Workflow.self,from:Data(#"""
-        {"project_id":"p","title":"Project","team_id":"blue","status":"active","nodes":[
-          {"id":"t","name":"Task","status":"completed"}],
-         "tasks_detail":[{"task_id":"t","project_id":"p","result_path":"shared/projects/p/成果.md",
-          "deliverables":["shared/projects/p/成果.md","shared/tasks/t/workspace/报告 A+1.csv",
-          "shared/tasks/wrong/data.txt","shared/tasks/t/../secret","/absolute",42]}]}
-        """#.utf8))
-        let task = try #require(workflow.boardTasks.first)
-        let files = task.projectFiles
-        #expect(files.map(\.name) == ["成果.md","报告 A+1.csv"])
-        let similar = try JSONDecoder().decode(Artifact.self,from:Data(#"{"name":"成果.md","version":"v"}"#.utf8))
-        #expect(task.outputFiles([similar]).count == 3)
-        var calls = 0
-        let api = client { request in
-            let url = try #require(request.url)
-            #expect(url.path == "/prefix/api/v1/projects/p/tasks/t/artifact")
-            #expect(request.value(forHTTPHeaderField:"Authorization") == "Bearer test-token")
-            let params = URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems ?? []
-            #expect(params.first { $0.name == "team" }?.value == "blue")
-            #expect(params.first { $0.name == "path" }?.value == (calls == 0 ? nil : "shared/tasks/t/workspace/报告 A+1.csv"))
-            if calls > 0 { #expect(url.absoluteString.contains("%2B")) }
-            calls += 1
-            return (200,"download")
-        }
-        for file in files {
-            let download = try await api.localFile(session(),file:file)
-            #expect(download.url.lastPathComponent == file.name)
-            #expect(try Data(contentsOf:download.url) == Data("download".utf8))
-        }
-        #expect(calls == 2)
     }
 
     @Test func diskDownloadsKeepCredentialsAndArtifactVersionScoped() async throws {
@@ -1190,18 +1156,6 @@ struct APITests {
         #expect(result == "$message")
     }
 
-    @Test func workflowKeepsTeamScopeAndRawTaskDetails() async throws {
-        let api = client { request in
-            let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!.queryItems!
-            #expect(query.contains(URLQueryItem(name: "team", value: "team/a")))
-            #expect(query.contains(URLQueryItem(name: "includeTasks", value: "true")))
-            return (200, #"{"project_id":"same-id","title":"项目","status":"active","team_id":"team/a","nodes":null,"tasks_detail":null}"#)
-        }
-        let project = try JSONDecoder().decode(Project.self, from: Data(#"{"project_id":"same-id","title":"项目","status":"active","team_id":"team/a"}"#.utf8))
-        let result = try await api.workflow(session(), project: project)
-        #expect(result.boardTasks.isEmpty)
-    }
-
     @Test func syncEncodesCursorAndDoesNotLeakBearerInURL() async throws {
         let api = client { request in
             #expect(!request.url!.absoluteString.contains("test-token"))
@@ -1235,7 +1189,7 @@ struct APITests {
 
     @Test func serverFailureIsNotReportedAsEmptyTasks() async throws {
         let api = client { _ in (503, #"{"error":"storage unavailable"}"#) }
-        do { _ = try await api.projects(session()); Issue.record("Expected error") }
+        do { _ = try await api.tasks(session()); Issue.record("Expected error") }
         catch let error as APIError {
             if case .http(let status, let detail) = error { #expect(status == 503); #expect(detail == "storage unavailable") }
             else { Issue.record("Wrong error") }

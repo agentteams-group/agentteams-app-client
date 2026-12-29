@@ -203,11 +203,10 @@ import ATCore
             state.apply(initial)
             let teams = try await api.list(s, "teams")
             let tasks = try await api.list(s, "tasks")
-            let projectData = try await api.projectTasks(s)
-            let board = ProjectTasks.merge(index:tasks,workflows:projectData.rows).map(WorkItemRecord.init)
+            let board = tasks.map(WorkItemRecord.init)
             let graphs = board.filter(\.main).map { TaskGraph($0,records:board) }
             precondition(Set(board.map(\.id)).count == board.count)
-            print("PASS · \(projectData.rows.count) workflow entries, \(projectData.unavailable) unavailable, \(graphs.count) main graphs, \(graphs.reduce(0) { $0 + $1.edges.count }) dependency edges, \(graphs.reduce(0) { $0 + $1.unresolved.count }) unresolved")
+            print("PASS · \(graphs.count) main graphs, \(graphs.reduce(0) { $0 + $1.edges.count }) dependency edges, \(graphs.reduce(0) { $0 + $1.unresolved.count }) unresolved")
             let assistants = try await api.list(s, "managers")
             let access = Workspace(restore:false,api:api)
             access.signed = LoginSession(account:s)

@@ -152,7 +152,6 @@ package struct VoiceNavigationAction: Decodable, Equatable {
             case "待开始任务", "待开始的任务", "未开始的任务", "还没开始的任务", "未开始任务", "哪些任务还没开始", "还有哪些任务没开始" : return "pending"
             case "失败任务", "失败的任务", "执行失败的任务", "失败了的任务", "哪些任务执行失败了", "出错的任务" : return "failed"
             case "已取消任务", "取消的任务", "已取消的任务", "被取消的任务" : return "cancelled"
-            case "按项目", "按项目展示", "按项目分组", "按项目查看任务", "项目视图", "按项目显示" : return "by_project"
             case "按状态", "按状态展示", "按状态分组", "按状态查看任务", "状态视图", "按状态显示" : return "by_status"
             case "清除筛选", "清空筛选", "清除筛选条件", "取消筛选", "重置筛选", "显示全部任务", "全部任务", "所有任务" : return "reset_board"
             case "父任务", "主任务", "上一级任务", "当前任务的父任务" : return "parent_task"

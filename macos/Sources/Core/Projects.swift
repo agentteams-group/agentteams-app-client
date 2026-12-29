@@ -109,24 +109,3 @@ enum ProjectTasks {
         }
     }
 }
-
-extension APIClient {
-    func projectTasks(_ session: AccountSession) async throws -> (rows:[Object],unavailable:Int) {
-        let projects = try await list(session,"projects")
-        var rows: [Object] = []
-        var failures = 0
-        for project in projects {
-            try Task.checkCancellation()
-            var query = ["includeTasks":"true"]
-            if !project.text("team_id").isEmpty { query["team"] = project.text("team_id") }
-            do {
-                let data = try await controllerJSON(session,["projects",project.text("project_id"),"workflow"],query:query)
-                rows += try ProjectTasks.parse(project,workflow:data)
-            } catch {
-                if (error as? APIError)?.isUnauthorized == true { throw error }
-                failures += 1
-            }
-        }
-        return (rows,failures)
-    }
-}

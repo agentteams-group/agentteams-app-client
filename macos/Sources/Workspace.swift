@@ -804,23 +804,8 @@ struct QueuedDraft: Identifiable {
                 checkingRoomAccess = false
             }
         }
-        // The task index does not cover separately loaded project workflows.
         let previousIDs = Set(records.filter { !$0.workflowNode && !$0.projectSummary }.map(\.id))
-        do {
-            let projects = try await api.projectTasks(s)
-            guard session?.id == s.id,revision == resourceRevision,!Task.isCancelled else { return }
-            tasks = ProjectTasks.merge(index:index,workflows:projects.rows)
-            if projects.unavailable > 0 { failures.append("\(projects.unavailable) 个项目的工作流暂不可用") }
-        } catch {
-            guard session?.id == s.id,revision == resourceRevision,!Task.isCancelled else { return }
-            if (error as? APIError)?.isUnauthorized == true { await logout(expired:true); return }
-            switch error {
-            case APIError.http(403,_),APIError.http(404,_): tasks = index
-            default:
-                tasks = ProjectTasks.merge(index:index,workflows:tasks.filter { ["workflow","project-summary"].contains($0.text("task_kind")) })
-                failures.append("项目 · " + error.localizedDescription)
-            }
-        }
+        tasks = index
         taskIndexComplete = complete
         if complete {
             clearTaskSelection(previousIDs.subtracting(records.map(\.id)))

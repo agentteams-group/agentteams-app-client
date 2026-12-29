@@ -66,14 +66,10 @@ private final class TaskService: URLProtocol {
     do { _ = try await api.cancelTask(s,task:main,reason:"stop"); preconditionFailure() } catch {}
     let node = WorkItemRecord(["task_id":.string("N"),"project_id":.string("P"),"team_id":.string("support"),
                                "task_kind":.string("workflow"),"status":.string("submitted")])
-    let meta:Object = ["task_id":.string("N"),"project_id":.string("P"),"submission_id":.string("v2")]
-    precondition(node.cancellationBody("stop",meta:meta)["submissionId"] == .string("v2"))
-    TaskService.steps = [("GET","/api/v1/tasks/N/meta",200,#"{"task_id":"N","project_id":"P","submission_id":"v2"}"#),
-                         ("POST","/api/v1/projects/P/tasks/N/cancel",200,#"{"project_id":"P","nodes":[{"id":"N","status":"cancelled"}]}"#)]
-    let result = try await api.cancelTask(s,task:node,reason:"stop")
-    precondition(result == .applied && TaskService.steps.isEmpty)
-    print("PASS · cancellation reason, pending projection, mismatched receipt and scoped project submission")
 
+    do { _ = try await api.cancelTask(s,task:node,reason:"stop"); preconditionFailure() } catch {}
+    precondition(TaskService.steps.isEmpty)
+    print("PASS · only main tasks can be cancelled")
     store.tasks = [done.raw,other.raw]
     let path = "/api/v1/task-rooms/!r:s/"
     let open = #"{"is_task_room":true,"archived":false,"can_archive":true}"#

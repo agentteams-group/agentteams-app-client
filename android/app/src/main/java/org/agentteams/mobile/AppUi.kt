@@ -363,7 +363,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
     val tab = state.selectedTab
     var boardSearch by rememberSaveable { mutableStateOf(false) }
     var boardQuery by rememberSaveable { mutableStateOf("") }
-    var byProject by rememberSaveable { mutableStateOf(false) }
     var sortName by rememberSaveable { mutableStateOf(false) }
     var account by remember { mutableStateOf(false) }
     var archivedChats by remember { mutableStateOf(false) }
@@ -375,7 +374,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
     LaunchedEffect(state.voice) {
         val target = state.voice ?: return@LaunchedEffect
         if (target.page == "board") {
-            byProject = target.scope == "by_project"
             boardQuery = target.query
             boardSearch = target.query.isNotBlank()
         }
@@ -462,8 +460,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                     Box {
                         IconButton(onClick = { show = true }) { Icon(Icons.Outlined.MoreHoriz, "看板设置") }
                         DropdownMenu(expanded = show, onDismissRequest = { show = false }) {
-                            DropdownMenuItem(text = { Text(if (byProject) "按状态" else "按项目") },
-                                onClick = { show = false; byProject = !byProject })
                             DropdownMenuItem(text = { Text(if (sortName) "最近活动" else "按名称") },
                                 onClick = { show = false; sortName = !sortName })
                             DropdownMenuItem(text = { Text("刷新任务") }, enabled = !state.loading,
@@ -481,7 +477,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                     -1 -> if (inbox == "inbox") WorkbenchScreen(state, model) else VoiceInbox(state, model, inbox)
                     0 -> AssistantsScreen(state, model)
                     1 -> TeamRoomsScreen(state, model) { teamName = it }
-                    2 -> TaskBoardScreen(state, model::consumeVoice, boardQuery, byProject, sortName, model::taskMeta, model, model::openTask)
+                    2 -> TaskBoardScreen(state, model::consumeVoice, boardQuery, false, sortName, model::taskMeta, model, model::openTask)
                     3 -> Artifacts(state, model)
                     4 -> WorkspaceFilesScreen(model)
                     5 -> HomeScreen(state, model, showInbox = { inbox = it; pending = true }, showTasks = {
@@ -649,7 +645,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
             OutlinedCard(onClick = { model.openRoom(work.item.room_id, work.item.task_title, work.item.event_id.ifEmpty { null }) }, enabled = work.item.room_id.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(work.item.question)
-                    Text("${work.project.title} · ${work.item.task_title}", style = MaterialTheme.typography.bodySmall)
+                    Text("${work.team} · ${work.item.task_title}", style = MaterialTheme.typography.bodySmall)
                     if (work.item.room_id.isEmpty()) Text("尚未关联房间，可与 Manager 对话跟进。", style = MaterialTheme.typography.bodySmall)
                 }
             }

@@ -272,7 +272,6 @@ public struct WorkspaceFile: Identifiable, Hashable, Sendable {
     public var path: [String] {
         switch source {
         case .artifact(let task, _, _, _):
-            if let project { return ["projects",project,"tasks",task,"artifact"] }
             return ["tasks", task, "files"]
         case .personal(let owner, let folder): return ["humans", owner, "files"] + folder + [name]
         case .matrix: return []
@@ -282,10 +281,6 @@ public struct WorkspaceFile: Identifiable, Hashable, Sendable {
         guard case .artifact(_, let team, let id, let version) = source else { return [:] }
         var query: [String: String] = [:]
         if let team, !team.isEmpty { query["team"] = team }
-        if project != nil {
-            if !isResult { query["path"] = declaredPath }
-            return query
-        }
         if let id, !id.isEmpty { query["artifactId"] = id } else { query["name"] = name }
         if let version, !version.isEmpty { query["version"] = version }
         return query

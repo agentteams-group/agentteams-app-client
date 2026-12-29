@@ -39,31 +39,19 @@ import org.agentteams.mobile.core.*
     actionModel: AppViewModel? = null,
     openTask: (String) -> Unit,
 ) {
-    var collapsed by rememberSaveable { mutableStateOf(emptyList<String>()) }
     val archived = state.archivedRooms.map { it.room_id }.toSet()
-    var selected by rememberSaveable { mutableStateOf("") }
     val all = remember(state.tasks, archived) { boardRows(state.tasks, archived, "") }
     val rows = remember(all, query) { if (query.isBlank()) all else boardRows(state.tasks, archived, query) }
     val sorted = sortedTasks(all.keys.toList(), state, sort)
-    val ordered = remember(sorted, sort, byProject) {
-        if (byProject && sort) sorted.sortedWith(compareBy({ it.projectTitle }, { it.teamId })) else sorted
-    }
-    val projects = remember(ordered) { ordered.associate { it.projectGroup to it.projectLabel } }
-    if (selected.isNotEmpty() && selected !in projects && !state.loading && state.taskIndexComplete &&
-        state.resourceErrors.none { it.startsWith("任务") }) {
-        LaunchedEffect(selected) { selected = "" }
-    }
     var stage by rememberSaveable { mutableStateOf("") }
     var owner by rememberSaveable { mutableStateOf("") }
     LaunchedEffect(state.voice) {
         val target = state.voice?.takeIf { it.page == "board" } ?: return@LaunchedEffect
-        selected = ""
-        collapsed = emptyList()
-        stage = target.scope.takeUnless { it in setOf("reset_board","by_project","by_status") }.orEmpty()
+        stage = target.scope.takeUnless { it in setOf("reset_board","by_status") }.orEmpty()
         owner = target.id
         consume(target)
     }
-    val visible = ordered.filter { task ->
+    val visible = sorted.filter { task ->
         task in rows && when (stage) {
             "active" -> task.stage in setOf(TaskStage.ACTIVE, TaskStage.ASSIGNED, TaskStage.REVISION)
             "blocked" -> task.stage.boardGroup == TaskStage.BLOCKED
@@ -72,7 +60,6 @@ import org.agentteams.mobile.core.*
             else -> true
         }
     }
-    val groups = visible.filter { selected.isEmpty() || it.projectGroup == selected }.groupBy { it.projectGroup }
     Column(Modifier.fillMaxSize()) {
         if (stage.isNotEmpty()) {
             val label = when (stage) {
@@ -83,55 +70,7 @@ import org.agentteams.mobile.core.*
             }
             TextButton(onClick = { stage = ""; owner = "" }) { Text("$label · 清除筛选") }
         }
-        if (!byProject) {
             StatusBoard(state, visible, rows, query.isNotBlank() || stage.isNotEmpty(), loadMeta, actionModel, openTask)
-            return@Column
-        }
-        if (projects.size > 1 || selected.isNotEmpty()) {
-            val label = if (selected.isEmpty()) "全部项目" else projects[selected] ?: "正在同步项目"
-            TaskFilter(label, listOf("" to "全部项目") + projects.toList()) { selected = it }
-        }
-        LazyColumn(Modifier.padding(horizontal = 16.dp)) {
-            if (groups.isEmpty()) item {
-                Text(when {
-                    state.loading -> "正在加载任务…"
-                    state.resourceErrors.any { it.startsWith("任务") } -> "任务加载失败，请刷新"
-                    query.isBlank() -> "暂无任务"
-                    else -> "无筛选结果"
-                }, Modifier.padding(vertical = 16.dp))
-            }
-            groups.forEach { (key, items) ->
-                val sample = items.first()
-                val title = sample.projectLabel
-                if (selected.isEmpty()) item {
-                    Row(Modifier.fillMaxWidth().semantics {
-                        heading()
-                        stateDescription = if (key in collapsed) "已收起" else "已展开"
-                    }.clickable { collapsed = if (key in collapsed) collapsed - key else collapsed + key }
-                        .heightIn(min = 48.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                        Text(if (key in collapsed) "▸ $title" else title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                        Text(items.size.toString(), style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-                if (selected.isNotEmpty() || key !in collapsed) items(items, key = { it.id }) { task ->
-                    val children = rows[task].orEmpty()
-                    val progress = if (children.isEmpty() || !state.taskIndexComplete) "" else " · ${children.count { it.stage == TaskStage.COMPLETED }}/${children.size}"
-                    val owner = task.assignee.removePrefix("@").substringBefore(':')
-                    val step = task.currentStep(children)
-                    val team = task.teamId.takeIf { it.isNotEmpty() }
-                    val detail = if (step != null) "${step.stage.label} · ${step.title}" else task.projectTitle
-                    val subtitle = listOfNotNull("$owner$progress", team, detail.takeIf { it.isNotBlank() }).joinToString(" · ")
-                    TaskActionAnchor(Modifier.fillMaxWidth(), task, state, actionModel) { selectedRow, press ->
-                        val tint = if (selectedRow) MaterialTheme.colorScheme.tertiaryContainer else Color.Transparent
-                        Box(Modifier.background(tint, RoundedCornerShape(12.dp))) {
-                            SummaryRow(task.title, subtitle, task.stage.label, account = state.taskAvatar(task), longPress = press) {
-                                openTask(task.id)
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 

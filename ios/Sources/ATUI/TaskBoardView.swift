@@ -10,7 +10,6 @@ struct TaskBoardView: View {
         if let error = store.boardError { return error }
         if store.loading && store.tasks.isEmpty { return "加载中…" }
         if !store.board.search.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty { return "暂无匹配任务" }
-        if store.board.byProject && store.board.selected != nil { return "该项目暂无任务" }
         return "暂无任务"
     }
 
@@ -18,7 +17,6 @@ struct TaskBoardView: View {
         let listing = TaskBoardListing(filter:store.board,tasks:store.tasks,records:store.taskIndex,
                                        projects:store.projects,rooms:store.matrix.rooms,archived:store.readOnly)
         VStack(spacing: 0) {
-            let toolbar = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:0)) : AnyLayout(HStackLayout())
             if let constraint = store.board.constraint {
                 HStack {
                     Text(constraint.title)
@@ -27,78 +25,8 @@ struct TaskBoardView: View {
                     Button("清除筛选") { store.board.constraint = nil }
                 }.padding(.horizontal, 14).frame(minHeight:44)
             }
-            if store.board.byProject {
-                toolbar {
-                    Menu {
-                        Button("全部项目") { store.board.selected = nil }
-                        ForEach(listing.projects) { project in
-                            Button(project.title) { store.board.selected = project.id }
-                        }
-                    } label: {
-                        let selection = listing.projects.first { $0.id == store.board.selected }
-                        Label(selection?.title ?? (store.board.selected == nil ? "全部项目" : "项目已不可用"),
-                              systemImage:"folder").lineLimit(size.isAccessibilitySize ? 2 : 1).frame(minHeight:44)
-                    }.accessibilityIdentifier("board.project")
-                    if !size.isAccessibilitySize { Spacer() }
-                    Menu {
-                        ForEach(TaskBoardFilter.Order.allCases,id:\.self) { order in
-                            Button(order.rawValue) { store.board.order = order }
-                        }
-                    } label: {
-                        Label(store.board.order.rawValue,systemImage:"arrow.up.arrow.down").frame(minHeight:44)
-                    }.accessibilityIdentifier("board.order")
-                }.padding(.horizontal,14)
-            }
             Divider()
-            if !store.board.byProject {
                 TaskStatusBoard(selection:$selection,store:store,listing:listing,emptyMessage:emptyMessage)
-            } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 8) {
-                        if listing.groups.isEmpty { Text(emptyMessage).foregroundStyle(Color.muted).padding() }
-                        ForEach(listing.groups) { group in
-                            let key = group.id
-                            let items = group.rows
-                            let singleProject = store.board.selected != nil
-                            let hidden = !singleProject && collapsed.contains(key)
-                            if !singleProject {
-                                Button {
-                                    if hidden { collapsed.remove(key) } else { collapsed.insert(key) }
-                                } label: {
-                                    HStack {
-                                        Image(systemName:hidden ? "chevron.right" : "chevron.down").font(.meta)
-                                        Text("\(group.title)   \(items.count)").font(.bar)
-                                        Spacer()
-                                    }.frame(minHeight:44).contentShape(Rectangle())
-                                }.buttonStyle(.plain).accessibilityValue(hidden ? "已折叠" : "已展开")
-                            }
-                            ForEach(hidden ? [] : store.reversed ? Array(items.reversed()) : items) { task in
-                                Group {
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        let fields = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:3)) : AnyLayout(HStackLayout(alignment:.top))
-                                        fields {
-                                            Text(task.title).font(.copy.weight(.medium)).lineLimit(size.isAccessibilitySize ? nil : 2).multilineTextAlignment(.leading)
-                                            if !size.isAccessibilitySize { Spacer() }
-                                            Status(value: task.status)
-                                        }
-                                        if let progress = store.taskProgress[task.id] {
-                                            fields {
-                                                Text("\(progress.completed) / \(progress.total) 个节点完成")
-                                                if let step = progress.step(parent:task.status) { Text(step).lineLimit(size.isAccessibilitySize ? nil : 1) }
-                                            }.font(.meta).foregroundStyle(Color.muted).multilineTextAlignment(.leading)
-                                        }
-                                        fields {
-                                            if !task.projectTitle.isEmpty { Text(task.projectTitle) }
-                                            if !size.isAccessibilitySize { Spacer() }
-                                            Text(task.assignee.components(separatedBy: ":").first ?? task.assignee)
-                                        }.font(.meta).foregroundStyle(Color.muted).lineLimit(size.isAccessibilitySize ? nil : 1).multilineTextAlignment(.leading)
-                                    }.panel()
-                                }.modifier(BoardPress(store:store,task:task,selection:$selection))
-                            }
-                        }
-                    }.padding(.horizontal, 14).padding(.bottom, 16)
-                }.refreshable { await store.refresh() }.background(Color.canvas)
-            }
         }.modifier(BoardMenu(store:store,selection:$selection))
         .onChange(of:store.board.constraint) { _, _ in collapsed.removeAll() }
         .onChange(of:store.board.search) { _, _ in collapsed.removeAll() }

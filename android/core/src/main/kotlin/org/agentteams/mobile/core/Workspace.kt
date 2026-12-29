@@ -278,9 +278,6 @@ fun taskTopology(task: BoardTask, tasks: List<BoardTask>): List<List<BoardTask>>
     val visited = mutableSetOf<String>()
     while (visited.add(parent.taskId)) parent = indexed[parent.parentTaskId] ?: break
     val included = parent.subtasks(scope).mapTo(mutableSetOf(parent.taskId)) { it.taskId }
-    if (included.size == 1 && task.projectId.isNotEmpty() && task.kind != "main") {
-        included += scope.map { it.taskId }
-    }
     val remaining = indexed.values.filter { it.taskId in included }.toMutableList()
     val placed = mutableSetOf<String>()
     val rows = mutableListOf<List<BoardTask>>()
@@ -348,7 +345,7 @@ suspend fun ApiClient.setPersist(
 
 suspend fun ApiClient.cancelTask(s: AccountSession, task: BoardTask, reason: String): String? {
     require(reason.isNotBlank() && task.canCancel) { "请填写取消原因并确认任务尚未结束" }
-    val path = if (task.kind == "main") listOf("tasks", task.taskId, "cancel") else listOf("projects", task.projectId, "tasks", task.taskId, "cancel")
+    val path = listOf("tasks", task.taskId, "cancel")
     val response = controller(s, path, task.scope, "POST", buildJsonObject { put("reason", reason) })
     return (json.parseToJsonElement(response) as? JsonObject)?.text("projection")
 }

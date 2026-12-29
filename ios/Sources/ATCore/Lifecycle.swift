@@ -25,7 +25,7 @@ extension BoardTask {
     }
 
     public func mayCancel(profile: Profile, userID: String, teams: [Team], main: Bool) -> Bool {
-        guard cancellable, main || !projectID.isEmpty else { return false }
+        guard cancellable, main else { return false }
         return mayManageTask(profile:profile,userID:userID,teams:teams)
     }
 
@@ -98,8 +98,8 @@ extension APIClient {
 
     public func cancel(_ s: AccountSession, task: BoardTask, main: Bool, reason: String) async throws -> [String: JSONValue] {
         let value = reason.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty, task.cancellable, main || !task.projectID.isEmpty else { throw APIError.invalidResponse }
-        let prefix = main ? ["api","v1"] : ["api","v1","projects",task.projectID]
+        guard !value.isEmpty, task.cancellable, main else { throw APIError.invalidResponse }
+        let prefix = ["api","v1"]
         let team = task.teamID ?? ""
         return try await request([String: JSONValue].self, server: s.controller,
                                  path: prefix + ["tasks",task.taskID,"cancel"], token: s.accessToken, method: "POST",

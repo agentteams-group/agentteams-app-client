@@ -71,12 +71,9 @@ class ApiClient(rootFile: java.io.File? = null, private val deviceName: String =
     private val traces = client.newBuilder().readTimeout(100, TimeUnit.SECONDS).callTimeout(120, TimeUnit.SECONDS).build()
 
     suspend fun taskTraces(s: AccountSession, task: BoardTask): TaskTraceBundle = withContext(Dispatchers.Default) {
-        val main = task.kind == "main" || task.kind == "execution" || task.projectId.isEmpty()
-        val path = if (main) listOf("tasks", task.traceTaskId, "traces")
-            else listOf("projects", task.projectId, "tasks", task.taskId, "traces")
-        val query = if (main) task.scope else task.scope + ("includeRelated" to "true")
-        val response = transfer(ServerAddress(s.controller), listOf("api", "v1") + path, s.accessToken,
-            query = query, transport = traces)
+        val path = listOf("api","v1","tasks",task.traceTaskId,"traces")
+        val response = transfer(ServerAddress(s.controller), path, s.accessToken,
+            query = task.scope, transport = traces)
         json.decodeFromString<TaskTraceBundle>(response.bytes.decodeToString())
     }
 
@@ -235,17 +232,12 @@ class ApiClient(rootFile: java.io.File? = null, private val deviceName: String =
         if (error.status == 403) emptyList() else throw error
     }
     suspend fun workers(s: AccountSession): List<Assistant> = json.decodeFromString<WorkerList>(controller(s, listOf("workers"))).workers
-    suspend fun projects(s: AccountSession): List<Project> = json.decodeFromString<ProjectList>(controller(s, listOf("projects"))).projects
-    suspend fun workflow(s: AccountSession, project: Project): Workflow {
-        val workflow = json.decodeFromString<Workflow>(
-            controller(s, listOf("projects", project.project_id, "workflow"), project.scope + ("includeTasks" to "true")))
-        if (workflow.project_id != project.project_id || (workflow.team_id.isNotEmpty() && workflow.team_id != project.team_id)) {
-            throw IOException("任务所属团队或项目不匹配")
+    suspend fun attention(s: AccountSession, team: Team): List<WorkItem> {
+        val data = json.decodeFromString<TeamAttention>(controller(s, listOf("teams", team.name, "attention")))
+        return data.items.filterNot { it.resolved }.map {
+            WorkItem(team.name, AttentionItem(it.taskId, it.taskId, it.roomId.orEmpty(), it.kind, it.question, it.eventId.orEmpty(), it.resolved))
         }
-        return if (workflow.team_id.isEmpty()) workflow.copy(team_id = project.team_id) else workflow
     }
-    suspend fun attention(s: AccountSession, project: Project): List<AttentionItem> =
-        json.decodeFromString<AttentionResponse>(controller(s, listOf("projects", project.project_id, "attention"), project.scope)).items
     suspend fun watchSnapshot(s: AccountSession): SyncResponse {
         val filter = """{"room":{"timeline":{"limit":50},"state":{"types":["m.room.name","m.room.member","m.room.encryption","m.room.power_levels"]}},"presence":{"types":[]}}"""
         return json.decodeFromString(matrix(s, listOf("sync"), query = mapOf("timeout" to "0", "filter" to filter)))

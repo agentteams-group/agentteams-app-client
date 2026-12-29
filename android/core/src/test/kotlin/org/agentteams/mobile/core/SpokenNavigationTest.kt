@@ -48,7 +48,6 @@ class SpokenNavigationTest {
             "第一条未读消息" to "first_unread",
             "前往根目录" to "root_folder",
             "查看最新的产物" to "latest_artifact",
-            "按项目展示" to "by_project",
             "打开最近文件" to "recent_file",
             "切换到状态视图" to "by_status",
             "打开最新回复" to "latest_reply",
