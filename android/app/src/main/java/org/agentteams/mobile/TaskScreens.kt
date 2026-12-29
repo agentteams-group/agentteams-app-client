@@ -66,7 +66,7 @@ import org.agentteams.mobile.core.*
     val visible = ordered.filter { task ->
         task in rows && when (stage) {
             "active" -> task.stage in setOf(TaskStage.ACTIVE, TaskStage.ASSIGNED, TaskStage.REVISION)
-            "blocked" -> task.stage in setOf(TaskStage.BLOCKED, TaskStage.FAILED)
+            "blocked" -> task.stage.boardGroup == TaskStage.BLOCKED
             "review" -> task.stage == TaskStage.REVIEW
             "assignee" -> task.assignee == owner
             else -> true
@@ -439,8 +439,7 @@ internal class TaskStepOrder(graph: List<List<BoardTask>>, children: List<BoardT
 
 @Composable internal fun TaskDetails(indexed: BoardTask, state: AppState, model: AppViewModel, closeBar: (() -> Unit)? = null) {
     var meta by remember(indexed.id, indexed.status) { mutableStateOf<TaskMetadata?>(null) }
-    val status = meta?.status?.takeIf { indexed.kind != null && TaskStage.from(it) != TaskStage.UNKNOWN }
-    val task = if (status == null || status == indexed.status) indexed else indexed.copy(status = status)
+    val task = indexed.withMetadata(meta)
     var files by remember(indexed.id) { mutableStateOf<List<TaskFile>?>(null) }
     var workbench by rememberSaveable(indexed.id) { mutableStateOf<TaskWorkbench?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -486,7 +485,7 @@ internal class TaskStepOrder(graph: List<List<BoardTask>>, children: List<BoardT
         try {
             val detail = model.taskMeta(indexed)
             meta = detail
-            if (indexed.kind != null && detail.status != null && indexed.status != detail.status) model.refresh()
+            if (indexed.status != indexed.withMetadata(detail).status) model.refresh()
         }
         catch (failure: Exception) {
             if (failure is CancellationException) throw failure
@@ -623,17 +622,29 @@ internal class TaskStepOrder(graph: List<List<BoardTask>>, children: List<BoardT
             when (selected) {
                 0 -> {
                     TaskOverviewCard(task, state, children, meta, model::openTask)
-                    val choices = TaskWorkbench.selected(meta?.workbenches)
-                    if (choices.isNotEmpty()) DetailPanel {
+                    val automatic = meta != null && meta?.workbenches == null && task.kind == "main"
+                    val choices = if (automatic) TaskWorkbench.suggested(null, task.title, meta?.spec, files.orEmpty())
+                        else TaskWorkbench.selected(meta?.workbenches)
+                    if (automatic || choices.isNotEmpty()) DetailPanel {
                         Text("任务工作台", style = MaterialTheme.typography.titleSmall)
                         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            choices.forEach { choice ->
+                            val visible = if (automatic) (choices + listOfNotNull(workbench)).distinct() else choices
+                            visible.forEach { choice ->
                                 FilterChip(selected = workbench == choice,
                                     onClick = { workbench = if (workbench == choice) null else choice },
                                     label = { Text(choice.title) })
                             }
+                            if (automatic && visible.size < TaskWorkbench.entries.size) Box {
+                                var open by remember { mutableStateOf(false) }
+                                TextButton(onClick = { open = true }) { Text("更多工作台") }
+                                DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                                    (TaskWorkbench.entries - visible.toSet()).forEach { desk ->
+                                        DropdownMenuItem(text = { Text(desk.title) }, onClick = { workbench = desk; open = false })
+                                    }
+                                }
+                            }
                         }
-                        workbench?.takeIf { it in choices }?.let { selectedDesk ->
+                        workbench?.takeIf { automatic || it in choices }?.let { selectedDesk ->
                             val matches = files.orEmpty().filter(selectedDesk::accepts)
                             if (filesError != null) ErrorBanner(filesError!!)
                             else if (matches.isEmpty()) Text(if (files == null) "正在读取交付文件…" else "暂无相关交付文件",
@@ -644,17 +655,18 @@ internal class TaskStepOrder(graph: List<List<BoardTask>>, children: List<BoardT
                             if (canChat) Action("在协作会话中反馈", click = enterChat)
                         }
                     }
-                    if (task.kind == "main" && meta != null && task.status in setOf("planned","assigned","in_progress","submitted","blocked")) {
-                        PersistPanel(meta?.persist, task.status == "blocked", !working && !archived && (canCancel || (task.status == "blocked" && meta?.persist != null &&
-                            (state.profile?.isPlatformAdmin == true || state.teams.any { it.matches(task.teamId) && it.isAdmin(state.profile,state.session?.userId) })))) { mode, url ->
+                    if (task.kind == "main" && meta != null && task.status in setOf("planned","assigned","in_progress","submitted","blocked","paused")) {
+                        PersistPanel(meta?.persist, meta?.status == "blocked", !working && !archived && (canCancel || (task.status == "blocked" && meta?.persist != null &&
+                            (state.profile?.isPlatformAdmin == true || state.teams.any { it.matches(task.teamId) && it.isAdmin(state.profile,state.session?.userId) })))) { mode, goal, generation, deadline, budget ->
                             perform {
-                                val saved = model.setPersist(task, mode, url)
+                                val saved = model.setPersist(task, mode, goal, generation, deadline, budget)
                                 meta = meta?.copy(persist = saved)
+                                model.refresh()
                             }
                         }
                     }
                     collaboration?.let { RoomTokenMeter(state, model.api, it) }
-                    val blocked = task.stage.boardGroup == TaskStage.BLOCKED
+                    val blocked = task.stage in setOf(TaskStage.BLOCKED, TaskStage.FAILED)
                     if (!blocked) TaskDescription(task, meta)
                     TaskResult(task.stage, meta, showTime = false)
                     task.previousAttempt()?.let { previous ->
@@ -740,7 +752,7 @@ internal class TaskStepOrder(graph: List<List<BoardTask>>, children: List<BoardT
     return when (this) {
         TaskStage.PENDING, TaskStage.UNKNOWN, TaskStage.CANCELLED -> MaterialTheme.colorScheme.onSurfaceVariant
         TaskStage.ASSIGNED, TaskStage.ACTIVE -> MaterialTheme.colorScheme.tertiary
-        TaskStage.REVIEW -> if (dark) Color(0xFFF6C36B) else Color(0xFF87510B)
+        TaskStage.PAUSED, TaskStage.REVIEW -> if (dark) Color(0xFFF6C36B) else Color(0xFF87510B)
         TaskStage.COMPLETED -> if (dark) Color(0xFF6CDC90) else Color(0xFF006D2C)
         TaskStage.REVISION -> if (dark) Color(0xFFEFB4F7) else Color(0xFF7C4888)
         TaskStage.BLOCKED, TaskStage.FAILED -> MaterialTheme.colorScheme.error

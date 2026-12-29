@@ -11,6 +11,9 @@ import java.io.IOException
 import java.io.OutputStream
 import java.security.MessageDigest
 import java.text.Collator
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 @Serializable data class Team(
     val name: String, val teamName: String? = null, val admin: Member? = null,
@@ -35,13 +38,48 @@ import java.text.Collator
 @Serializable data class PersistWatch(
     val mode: String, val state: String, val generation: String, val goal: String = "",
     val checkedAt: String? = null, val details: Details? = null,
+    val deadline: String? = null, val maxTokens: Long? = null, val tokensUsed: Long? = null,
 ) {
     @Serializable data class Details(val done: Int = 0, val total: Int = 0)
-    val label get() = when (state) {
+    val expired get() = state == "expired" || deadline?.let { PersistLimits.instant(it)?.isAfter(Instant.now()) == false } == true
+    val paused get() = expired || state == "budget_reached"
+    val canResume get() = paused && generation.isNotBlank()
+    val reason: String? get() = when {
+        state == "budget_reached" -> "Token 预算已用尽"
+        expired -> "已到截止时间"
+        state == "usage_unavailable" -> "Token 用量暂不可用"
+        else -> null
+    }
+    val limitSummary get() = listOfNotNull(
+        deadline?.let {
+            val local = PersistLimits.instant(it)?.atZone(ZoneId.systemDefault())
+            "截止 " + (local?.format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm z")) ?: it)
+        },
+        maxTokens?.let { "Token 已用 ${tokensUsed ?: "未知"} / $it" },
+    ).joinToString(" · ")
+    val label get() = if (paused) "已暂停" else when (state) {
+        "usage_unavailable" -> "用量暂不可用"
         "pending" -> "等待首次巡检"
         "checking" -> "核对目标"
         "unavailable" -> "暂时不可用"
         else -> details?.takeIf { it.total > 0 }?.let { "步骤 ${it.done}/${it.total}" } ?: "跟进中"
+    }
+}
+
+object PersistLimits {
+    internal fun instant(value: String) = runCatching { Instant.parse(value) }.getOrNull()
+
+    fun validate(watch: PersistWatch?, deadline: String?, maxTokens: Long?): String? {
+        if (watch != null && watch.generation.isBlank()) return "请刷新任务后重试"
+        val end = deadline ?: watch?.deadline
+        if ((watch?.expired == true && deadline == null) ||
+            (end != null && instant(end)?.isAfter(Instant.now()) != true)) return "请选择未来的截止时间"
+        val total = maxTokens ?: watch?.maxTokens
+        if (total != null && total !in 1L..9_007_199_254_740_991L) return "请输入有效的正整数 Token 总预算"
+        val used = watch?.tokensUsed ?: if (watch?.state == "budget_reached") watch.maxTokens else null
+        if ((watch?.state == "budget_reached" && maxTokens == null) ||
+            (total != null && used != null && total <= used)) return "Token 总预算必须大于已用量"
+        return null
     }
 }
 
@@ -53,6 +91,7 @@ import java.text.Collator
         val room_id: String? = null, val source_room_id: String? = null, val spec: String? = null,
         val created_at: String = "", val run_id: String = "", val revision_of: String? = null,
         val completed_at: String? = null, val cancelled_at: String? = null, val persist: PersistWatch? = null,
+        val workbenches: List<String>? = null,
     ) {
         fun boardTask(project: Project?, previous: BoardTask?): BoardTask {
             val room = matrixRoomId(room_id) ?: previous?.executionRoomId
@@ -63,7 +102,7 @@ import java.text.Collator
                 assigned_to.ifEmpty { previous?.assignee ?: "未分配" },
                 room ?: source, previous?.summary ?: spec, room, source, parent ?: previous?.parentTaskId,
                 depends_on ?: previous?.dependencies.orEmpty(), task_kind, created_at, run_id, main_task_id?.takeIf { it.isNotBlank() }, revision_of,
-                previous?.workflowRooms.orEmpty(), completed_at ?: cancelled_at)
+                previous?.workflowRooms.orEmpty(), completed_at ?: cancelled_at, persist)
         }
     }
 }
@@ -77,8 +116,34 @@ enum class TaskWorkbench(val key: String, val title: String, private vararg val 
     fun accepts(file: TaskFile) = !file.sensitive && file.displayName.substringAfterLast('.', "").lowercase() in extensions
 
     companion object {
+        private val hints = mapOf(
+            DEVELOPMENT to Regex("""研发|开发|编程|代码|重构|单元测试|前端|后端|修复.{0,10}(问题|缺陷|故障|报错|崩溃)|\b(bugfix|bug|coding|refactor|implement|github|git|repository|pull request|fix (a |the )?(crash|regression))\b"""),
+            PPT to Regex("""ppt|演示稿|演示文稿|幻灯片|slides?|powerpoint"""),
+            VIDEO to Regex("""视频|短剧|分镜|成片|剪辑|审片|video|storyboard"""),
+            MUSIC to Regex("""音乐|配乐|一首歌|写歌|改歌|歌曲|作曲|编曲|音轨|\b(song|music|soundtrack)\b"""),
+        )
+
+        fun suggested(tags: List<String>?, title: String, spec: String?, files: List<TaskFile> = emptyList()): List<TaskWorkbench> {
+            if (tags != null) return selected(tags)
+            val text = (title + "\n" + spec.orEmpty()).lowercase()
+            return entries.filter { desk ->
+                hints.getValue(desk).containsMatchIn(text) || files.any {
+                    desk.accepts(it) && it.displayName.substringAfterLast('.').lowercase() !in
+                        setOf("pdf", "zip", "tar", "gz", "json", "yaml", "yml")
+                }
+            }
+        }
+
         fun selected(tags: List<String>?) = entries.filter { it.key in tags.orEmpty() }
     }
+}
+
+fun BoardTask.withMetadata(detail: TaskMetadata?): BoardTask {
+    if (detail == null || kind == null) return this
+    val phase = detail.status?.takeUnless { TaskStage.from(it) == TaskStage.UNKNOWN } ?: status
+    val paused = kind == "main" && detail.persist?.paused == true &&
+        phase in setOf("planned", "assigned", "in_progress", "submitted", "paused")
+    return copy(status = if (paused) "paused" else phase, persist = detail.persist)
 }
 
 @Serializable data class TaskMetadata(
@@ -251,14 +316,32 @@ suspend fun ApiClient.teams(s: AccountSession): List<Team> =
 suspend fun ApiClient.tasks(s: AccountSession): TaskList = json.decodeFromString(controller(s, listOf("tasks")))
 suspend fun ApiClient.taskMeta(s: AccountSession, task: BoardTask): TaskMetadata =
     json.decodeFromString(controller(s, listOf("tasks", task.taskId, "meta"), task.scope))
-suspend fun ApiClient.setPersist(s: AccountSession, task: BoardTask, mode: String, goal: String = ""): PersistWatch? {
+suspend fun ApiClient.setPersist(
+    s: AccountSession, task: BoardTask, mode: String, goal: String = "",
+    generation: String? = null, deadline: String? = null, maxTokens: Long? = null,
+): PersistWatch? {
     require(task.kind == "main" && mode in setOf("off", "follow_up"))
+    require(generation == null || generation.isNotBlank()) { "请刷新任务后重试" }
+    task.persist?.let { watch ->
+        require(generation == watch.generation && (mode == "off" || goal == watch.goal)) { "目标已变化，请刷新任务" }
+    }
+    if (mode == "follow_up") PersistLimits.validate(task.persist, deadline, maxTokens)?.let { error(it) }
     val response = controller(s, listOf("tasks", task.taskId, "persist"), task.scope, "POST",
-        buildJsonObject { put("mode", mode); put("goal", goal) })
+        buildJsonObject {
+            put("mode", mode)
+            generation?.let { put("generation", it) }
+            if (mode == "follow_up") {
+                put("goal", goal)
+                deadline?.let { put("deadline", it) }
+                maxTokens?.let { put("maxTokens", it) }
+            }
+        })
     val saved = json.parseToJsonElement(response).jsonObject.getValue("task").jsonObject
-    val watch = saved["persist"]?.let { json.decodeFromJsonElement<PersistWatch>(it) }
+    val watch = saved["persist"]?.takeUnless { it is JsonNull }?.let { json.decodeFromJsonElement<PersistWatch>(it) }
     check(saved.text("id") == task.taskId && saved.text("team") == task.teamId &&
-        (watch?.mode ?: "off") == mode && (goal.isEmpty() || watch?.goal == goal)) { "无法确认持续模式，请刷新" }
+        (watch?.mode ?: "off") == mode && (mode == "off" || (
+            (goal.isEmpty() || watch?.goal == goal) && (maxTokens == null || watch?.maxTokens == maxTokens) &&
+            (deadline == null || watch?.deadline?.let(PersistLimits::instant) == PersistLimits.instant(deadline))))) { "无法确认持续模式，请刷新" }
     return watch
 }
 

@@ -37,7 +37,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 internal val TaskStage.boardGroup: TaskStage get() = when (this) {
-    TaskStage.FAILED -> TaskStage.BLOCKED
+    TaskStage.FAILED, TaskStage.PAUSED -> TaskStage.BLOCKED
     TaskStage.ASSIGNED, TaskStage.REVISION -> TaskStage.ACTIVE
     else -> this
 }
@@ -57,7 +57,7 @@ private val boardOrder = listOf(TaskStage.BLOCKED, TaskStage.REVIEW, TaskStage.A
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         Icon(icon, null, Modifier.size(if (small) 13.dp else 16.dp), tint = color)
         val title = when (stage) {
-            TaskStage.BLOCKED -> "受阻"
+            TaskStage.BLOCKED -> "受阻或暂停"
             TaskStage.PENDING -> "待开始"
             else -> stage.label
         }
@@ -217,7 +217,9 @@ internal fun taskStamp(value: String?): String? = runCatching {
                 maxLines = if (small) 3 else 4, overflow = TextOverflow.Ellipsis)
             if (task.stage.boardGroup == TaskStage.BLOCKED || task.stage == TaskStage.REVISION) {
                 val step = children.firstOrNull { it.stage.boardGroup == TaskStage.BLOCKED }
-                Text(step?.title ?: task.stage.label, fontSize = 12.sp, color = colors.error, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val message = if (task.stage == TaskStage.PAUSED) listOfNotNull(task.stage.label, task.persist?.reason).joinToString(" · ")
+                    else step?.title ?: task.stage.label
+                Text(message, fontSize = 12.sp, color = colors.error, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             val done = children.count { it.stage == TaskStage.COMPLETED }
             val total = if (complete) children.size else 0

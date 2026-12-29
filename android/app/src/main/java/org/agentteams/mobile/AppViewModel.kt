@@ -657,8 +657,8 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
     suspend fun saveReminder(scope: Map<String, String>, view: ReminderSettings, enabled: Boolean, seconds: Int) =
         api.saveReminder(activeSession(), scope, view, enabled, seconds)
 
-    suspend fun setPersist(task: BoardTask, mode: String, target: String) =
-        api.setPersist(activeSession(), task, mode, target)
+    suspend fun setPersist(task: BoardTask, mode: String, target: String, generation: String?, deadline: String?, maxTokens: Long?) =
+        api.setPersist(activeSession(), task, mode, target, generation, deadline, maxTokens)
     suspend fun taskMeta(task: BoardTask) = api.taskMeta(activeSession(), task)
     suspend fun taskTraces(task: BoardTask) = api.taskTraces(activeSession(), task)
     suspend fun artifactLibrary(session: AccountSession, scope: String, save: ArtifactLibrary? = null): ArtifactLibrary {
