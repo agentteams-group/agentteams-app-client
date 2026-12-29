@@ -644,8 +644,6 @@ public final class AppStore {
             if workers != (value.workers ?? []) { workers = value.workers ?? [] }
         } catch { failures.append("助手：\(error.localizedDescription)") }
         var boardFailure: String?
-        var workflows = [Workflow]()
-        var cachedWorkflowIDs = Set<String>()
         func boardMessage(_ error: Error) -> String {
             if case APIError.http(403,_) = error { return "没有查看任务的权限" }
             return "任务加载失败，请刷新重试"
@@ -659,12 +657,12 @@ public final class AppStore {
                 taskIndex = records
                 taskIndexComplete = complete
                 taskProgress = TaskProgress.index(records,complete:complete)
-                let merged = TaskRecord.merge(records,workflow:tasks.filter { !$0.projectID.isEmpty })
+                let merged = TaskRecord.merge(records,workflow:[])
                 if tasks != merged { tasks = merged }
             }
             if index.complete == false {
-                boardFailure = "部分项目的任务尚未加载"
-                failures.append("部分项目的任务尚未加载")
+                boardFailure = "部分任务尚未加载"
+                failures.append("部分任务尚未加载")
             }
         } catch {
             guard session?.id == s.id, !Task.isCancelled else { return }
@@ -674,46 +672,14 @@ public final class AppStore {
             }
             failures.append("任务列表：\(error.localizedDescription)")
         }
-        do {
-            let projects = try await api.projects(s).projects ?? []
-            var nextTasks: [BoardTask] = []
-            var nextAttention: [WorkItem] = []
-            for project in projects {
-                do {
-                    let workflow = try await api.workflow(s, project: project)
-                    workflows.append(workflow)
-                    nextTasks += workflow.boardTasks
-                } catch {
-                    boardFailure = boardMessage(error)
-                    if TaskBoardFilter.mayUseCachedWorkflow(after:error) {
-                        let cached = tasks.filter { $0.projectID == project.project_id && $0.teamID == project.team_id }
-                        cachedWorkflowIDs.formUnion(cached.map(\.id))
-                        nextTasks += cached
-                    }
-                    failures.append("任务 \(project.title)：\(error.localizedDescription)")
-                }
-                do {
-                    let response = try await api.attention(s, project: project)
-                    nextAttention += (response.items ?? []).filter { !$0.resolved }.map { WorkItem(project: project, item: $0) }
-                } catch { failures.append("待办 \(project.title)：\(error.localizedDescription)") }
-                guard session?.id == s.id, !Task.isCancelled else { return }
-            }
-            guard session?.id == s.id, !Task.isCancelled else { return }
-            if self.projects != projects { self.projects = projects }
-            let merged = TaskRecord.merge(taskIndex,workflow:nextTasks)
-            if tasks != merged { tasks = merged }
-            attention = nextAttention
-        } catch {
-            guard session?.id == s.id, !Task.isCancelled else { return }
-            boardFailure = boardMessage(error)
-            if case APIError.http(403,_) = error {
-                projects = []; attention = []; tasks = TaskRecord.merge(taskIndex,workflow:[])
-            } else if TaskBoardFilter.mayUseCachedWorkflow(after:error) {
-                cachedWorkflowIDs = Set(tasks.filter { !$0.projectID.isEmpty }.map(\.id))
-            }
-            failures.append("任务：\(error.localizedDescription)")
-        }
         guard session?.id == s.id, !Task.isCancelled else { return }
+        var pending: [WorkItem] = []
+        for team in teams {
+            do { pending += try await api.attention(s, team:team) }
+            catch { failures.append("待办 \(team.title)：\(error.localizedDescription)") }
+            guard session?.id == s.id, !Task.isCancelled else { return }
+        }
+        attention = pending
         boardError = boardFailure
         do {
             let rooms = try await api.archived(s)
@@ -729,8 +695,8 @@ public final class AppStore {
             failures.append("归档：\(error.localizedDescription)")
         }
         var updatedTasks = conversationTasks
-        updatedTasks.update(tasks:tasks,records:taskIndex,workflows:workflows,archived:readOnly,
-                                 complete:boardFailure == nil && archiveError == nil,cachedWorkflowIDs:cachedWorkflowIDs)
+        updatedTasks.update(tasks:tasks,records:taskIndex,workflows:[],archived:readOnly,
+                                 complete:boardFailure == nil && archiveError == nil)
         if updatedTasks != conversationTasks { conversationTasks = updatedTasks }
         resourceErrors = failures
         for id in matrix.rooms.keys where !allowsRoom(id) { revokeRoomAccess(id) }

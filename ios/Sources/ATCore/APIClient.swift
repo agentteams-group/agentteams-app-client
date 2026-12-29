@@ -134,8 +134,7 @@ public final class APIClient: @unchecked Sendable {
     }
 
     package func taskTraces(_ s: AccountSession, task: BoardTask, main: Bool) async throws -> JSONValue {
-        let project = main || task.projectID.isEmpty ? [] : ["projects",task.projectID]
-        let path = ["api","v1"] + project + ["tasks",task.taskID,"traces"]
+        let path = ["api","v1"] + ["tasks",task.taskID,"traces"]
         let team = task.teamID ?? ""
         // Controller may spend up to 90 seconds querying Langfuse. Keep other requests on their normal timeout.
         let config = transport.configuration
@@ -146,6 +145,24 @@ public final class APIClient: @unchecked Sendable {
         return try await APIClient(transport:session).perform(JSONValue.self,server:s.controller,path:path,
             token:s.accessToken,method:"GET",query:team.isEmpty ? [:] : ["team":team],body:nil,
             timeout:config.timeoutIntervalForRequest)
+    }
+
+    public func attention(_ s: AccountSession, team: Team) async throws -> [WorkItem] {
+        struct Response: Decodable {
+            struct Entry: Decodable {
+                let taskId, question, kind: String
+                let roomId, eventId, timeoutAt: String?
+                let resolved: Bool
+            }
+            let items: [Entry]
+        }
+        let result = try await controller(Response.self, s, ["teams",team.name,"attention"])
+        return result.items.filter { !$0.resolved }.map { entry in
+            let item = AttentionItem(task_id:entry.taskId, task_title:entry.taskId, room_id:entry.roomId,
+                                     kind:entry.kind, question:entry.question, event_id:entry.eventId,
+                                     resolved:entry.resolved, expires_at:entry.timeoutAt.map(JSONValue.string))
+            return WorkItem(team:team,item:item)
+        }
     }
 
     public func login(matrix: ServerAddress, controller: ServerAddress, username: String, password: String) async throws -> AccountSession {
@@ -182,19 +199,6 @@ public final class APIClient: @unchecked Sendable {
     public func workers(_ s: AccountSession) async throws -> WorkerList { try await controller(WorkerList.self, s, ["workers"]) }
     public func teams(_ s: AccountSession) async throws -> TeamList { try await controller(TeamList.self, s, ["teams"]) }
     public func tasks(_ s: AccountSession) async throws -> TaskIndex { try await controller(TaskIndex.self, s, ["tasks"]) }
-    public func projects(_ s: AccountSession) async throws -> ProjectList { try await controller(ProjectList.self, s, ["projects"]) }
-    public func workflow(_ s: AccountSession, project: Project) async throws -> Workflow {
-        var query = scope(project)
-        query["includeTasks"] = "true"
-        return try await controller(Workflow.self, s, ["projects", project.project_id, "workflow"], query: query)
-    }
-    public func attention(_ s: AccountSession, project: Project) async throws -> AttentionResponse {
-        try await controller(AttentionResponse.self, s, ["projects", project.project_id, "attention"], query: scope(project))
-    }
-    private func scope(_ project: Project) -> [String: String] {
-        guard let team = project.team_id, !team.isEmpty else { return [:] }
-        return ["team": team]
-    }
     private func controller<T: Decodable>(_ type: T.Type, _ s: AccountSession, _ path: [String], query: [String: String] = [:]) async throws -> T {
         try await request(type, server: s.controller, path: ["api", "v1"] + path, token: s.accessToken, query: query)
     }

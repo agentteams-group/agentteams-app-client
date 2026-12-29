@@ -133,7 +133,7 @@ data class BoardTask(
     val stage: TaskStage get() = TaskStage.from(status)
     val scope: Map<String, String> get() = if (teamId.isEmpty()) emptyMap() else mapOf("team" to teamId)
     val canCancel: Boolean get() = stage in setOf(TaskStage.PENDING, TaskStage.ASSIGNED, TaskStage.ACTIVE, TaskStage.REVIEW, TaskStage.PAUSED) &&
-        (kind == "main" || projectId.isNotEmpty())
+        kind == "main"
     val traceTaskId: String get() = mainTaskId ?: parentTaskId ?: taskId
 }
 
@@ -182,6 +182,11 @@ internal fun matrixRoomId(raw: String?): String? = raw?.removePrefix("room:")?.t
     val task_id: String, val task_title: String, val room_id: String = "", val kind: String,
     val question: String, val event_id: String = "", val resolved: Boolean,
 )
-data class WorkItem(val project: Project, val item: AttentionItem) {
-    val id: String get() = "${project.id}/${item.task_id}/${item.event_id.ifEmpty { item.kind }}"
+@Serializable internal data class TeamAttention(val items: List<Row> = emptyList()) {
+    @Serializable data class Row(val taskId: String, val roomId: String? = null, val kind: String,
+        val question: String, val eventId: String? = null, val resolved: Boolean)
+}
+data class WorkItem(val team: String, val item: AttentionItem) {
+    constructor(project: Project, item: AttentionItem): this(project.title, item)
+    val id: String get() = "$team/${item.task_id}/${item.event_id.ifEmpty { item.kind }}"
 }

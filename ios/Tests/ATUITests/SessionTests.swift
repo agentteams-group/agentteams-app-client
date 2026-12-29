@@ -232,7 +232,7 @@ struct SessionTests {
         #expect(store.matrix.rooms[id]?.previousBatch == nil)
     }
 
-    @Test func failedProjectRefreshUsesOnlyAuthorizedCachedScopeAndResetsOnLogout() async throws {
+    @Test func failedTaskRefreshDropsForbiddenCacheAndResetsOnLogout() async throws {
         for (deployment,keep) in [("slow",true),("lost",false)] {
             let url = try ServerAddress(address + "/" + deployment)
             let config = URLSessionConfiguration.ephemeral
@@ -240,28 +240,23 @@ struct SessionTests {
             let session = AccountSession(matrix:url,controller:url,accessToken:"test",userID:"@alice:s")
             let store = AppStore(session:session,api:APIClient(transport:URLSession(configuration:config)),vault:MemoryVault())
             let rows = try JSONDecoder().decode([TaskRecord].self,from:Data(#"""
-            [{"task_id":"same","team_id":"dev","project_id":"p","room_id":"!kept:s"},
-             {"task_id":"same","team_id":"else","project_id":"p","room_id":"!other:s"}]
+            [{"task_id":"same","team_id":"dev","task_kind":"main","main_task_id":"same","source_room_id":"!private:s","room_id":"!kept:s"}]
             """#.utf8))
+            store.taskIndex = rows
             store.tasks = TaskRecord.merge(rows,workflow:[])
-            let workflow = try JSONDecoder().decode(Workflow.self,from:Data(#"""
-            {"team_id":"dev","project_id":"p","title":"研发","status":"active",
-             "source_room_id":"room:!private:s","nodes":[{"id":"same","name":"测试","status":"active"}]}
-            """#.utf8))
-            store.conversationTasks.update(tasks:store.tasks,records:rows,workflows:[workflow],archived:[],complete:true)
-            #expect(store.conversationTasks.list(leader.id,in:store.tasks).map(\.id) == ["dev/p/same"])
+            store.conversationTasks.update(tasks:store.tasks,records:rows,workflows:[],archived:[],complete:true)
+            #expect(store.conversationTasks.list(leader.id,in:store.tasks).map(\.id) == ["dev//same"])
             store.board.byProject = true
             store.board.selected = "dev/p"
             store.artifacts.team = "dev"
             store.artifacts.project = "dev/p"
-            store.artifacts.task = "dev/p/same"
+            store.artifacts.task = "dev//same"
             await store.refresh()
-            #expect(store.projects.map(\.id) == ["dev/p"])
             #expect(store.tasks.compactMap(\.roomID) == (keep ? ["!kept:s"] : []))
-            #expect(store.conversationTasks.list(leader.id,in:store.tasks).map(\.id) == (keep ? ["dev/p/same"] : []))
+            #expect(store.conversationTasks.list(leader.id,in:store.tasks).map(\.id) == (keep ? ["dev//same"] : []))
             #expect(store.boardError == (keep ? "任务加载失败，请刷新重试" : "没有查看任务的权限"))
             await store.logout()
-            #expect(store.conversationTasks.list(leader.id,in:workflow.boardTasks).isEmpty)
+            #expect(store.conversationTasks.list(leader.id,in:TaskRecord.merge(rows,workflow:[])).isEmpty)
             #expect(store.board.selected == nil && store.projects.isEmpty && store.boardError == nil)
             #expect(store.artifacts.team.isEmpty && store.artifacts.project == nil && store.artifacts.task == nil)
         }
@@ -646,11 +641,9 @@ private final class LoginProtocol: URLProtocol, @unchecked Sendable {
         }
         var status = 200, body = "{}"
         switch url.lastPathComponent {
-        case "projects" where url.path.contains("/slow/") || url.path.contains("/lost/"):
-            body = #"{"projects":[{"team_id":"dev","project_id":"p","title":"研发","status":"active"}]}"#
-        case "workflow":
-            #expect(url.query?.contains("team=dev") == true)
+        case "tasks" where url.path.contains("/slow/") || url.path.contains("/lost/"):
             status = url.path.contains("/lost/") ? 403 : 503
+        case "attention": body = #"{"items":[]}"#
         case "context":
             #expect(url.path == "/base/api/v1/assistant/context")
             let room = url.query == "team=moved" ? "!other:s" : "!private:s"

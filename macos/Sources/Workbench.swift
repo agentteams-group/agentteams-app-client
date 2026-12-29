@@ -240,16 +240,9 @@ struct Workbench: View {
                     store.work.ownerFilter = nil
                 } label: { Label(label,systemImage:"xmark.circle") }.help("清除筛选")
             }
-            TextField("搜索任务、负责人、项目或 Run ID",text:$store.work.query)
+            TextField("搜索任务、负责人或 Run ID",text:$store.work.query)
                 .textFieldStyle(.roundedBorder).frame(minWidth:140,maxWidth:320)
                 .accessibilityLabel("搜索任务")
-            Picker("项目",selection:Binding(get:{ store.work.project },set:{ store.work.filterProject($0) })) {
-                Text("所有项目").tag("")
-                ForEach(Set(records.map(\.group)).sorted(),id:\.self) { key in
-                    let task = records.first { $0.group == key }
-                    Text([task?.team,task?.projectName].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator:" · ")).tag(key)
-                }
-            }.labelsHidden().frame(maxWidth:170).accessibilityLabel("筛选项目")
             Button("按创建时间排序",systemImage:"arrow.up.arrow.down") {
                 store.work.oldestFirst.toggle()
                 store.work.boardTop = nil

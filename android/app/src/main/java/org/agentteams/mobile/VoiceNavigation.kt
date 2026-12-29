@@ -94,7 +94,7 @@ internal fun AppState.voiceChoices(command: NavigationAction): List<VoiceChoice>
             "recent_file" -> lastFile?.let { listOf(VoiceChoice("",it)) }.orEmpty()
             "latest_artifact","artifact_type" -> one("artifacts",query=target,filter=scope)
             "node_outputs" -> voiceTask()?.let { one("artifacts",it.id) }.orEmpty()
-            "by_project","by_status","reset_board" -> one("board",filter=scope)
+            "by_status","reset_board" -> one("board",filter=scope)
             "completed","failed","cancelled","pending","today","yesterday","today_completed","recent_task",
             "parent_task","active_node","failed_node","team_tasks","project_tasks" -> {
                 val current = voiceTask()

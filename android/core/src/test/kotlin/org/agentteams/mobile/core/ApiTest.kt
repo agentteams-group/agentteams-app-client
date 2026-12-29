@@ -955,35 +955,6 @@ class ApiTest {
         assertTrue(messageRelations(null, null).isEmpty())
     }
 
-    @Test fun workflowNeverMergesSameIdsFromDifferentTeams() = runBlocking {
-        val red = Project("same", "项目", "active", "red")
-        val blue = red.copy(team_id = "blue")
-        fun response(room: String, team: String = "", project: String = "same") =
-            """{"project_id":"$project","title":"项目","status":"active","team_id":"$team",
-                "nodes":[{"id":"t","name":"报告","status":"pending"}],
-                "tasks_detail":[{"task_id":"t","room_id":"!$room:s","status":"assigned"}]}"""
-        enqueue(response("a"))
-        enqueue(response("b", "blue"))
-        val rows = listOf(red, blue).flatMap { api.workflow(session(), it).boardTasks }
-        assertEquals(mapOf("red/same/t" to "!a:s", "blue/same/t" to "!b:s"), rows.associate { it.id to it.executionRoomId })
-        assertEquals(listOf(TaskStage.ASSIGNED, TaskStage.ASSIGNED), rows.map { it.stage })
-        for (team in listOf("red", "blue")) {
-            assertEquals(team, server.takeRequest().requestUrl!!.queryParameter("team"))
-        }
-        for (bad in listOf(response("a", "red"), response("b", "blue", "other"))) {
-            enqueue(bad)
-            assertFailsWith<java.io.IOException> { api.workflow(session(), blue) }
-        }
-    }
-
-    @Test fun workflowCarriesTeamAndRawTaskDetails() = runBlocking {
-        enqueue("""{"project_id":"same","title":"项目","status":"active","nodes":[],"tasks_detail":[]}""")
-        api.workflow(session(), Project("same", "项目", "active", "team/a"))
-        val url = server.takeRequest().requestUrl!!
-        assertEquals("team/a", url.queryParameter("team"))
-        assertEquals("true", url.queryParameter("includeTasks"))
-    }
-
     @Test fun networkSwitchDiscardsOldConnectionAndPreservesCursor() = runBlocking {
         enqueue("""{"next_batch":"cursor"}""")
         val cursor = api.sync(session(), null).next_batch
@@ -1096,11 +1067,11 @@ class ApiTest {
         assertEquals(3, server.requestCount)
     }
 
-    @Test fun projectTraceIncludesRelatedTasksButExecutionUsesMainTrace() = runBlocking {
+    @Test fun traceUsesTaskIDAndExecutionUsesMainTrace() = runBlocking {
         val task = BoardTask("blue/p/step", "step", "p", "blue", "验证", "项目", "completed", "a", null, null)
         enqueue("""{"traces":[],"gaps":["no_trace_for_task:step"],"retrieval_complete":true}""")
         assertEquals("no_trace_for_task:step", api.taskTraces(session(), task).gaps.single())
-        assertEquals("/controller/api/v1/projects/p/tasks/step/traces?team=blue&includeRelated=true", server.takeRequest().path)
+        assertEquals("/controller/api/v1/tasks/step/traces?team=blue", server.takeRequest().path)
         enqueue("""{"traces":[],"retrieval_complete":true}""")
         api.taskTraces(session(), task.copy(kind = "execution", mainTaskId = "root"))
         assertEquals("/controller/api/v1/tasks/root/traces?team=blue", server.takeRequest().path)
@@ -1361,7 +1332,7 @@ class ApiTest {
 
     @Test fun serverFailuresDoNotTurnIntoEmptyTaskLists() = runBlocking {
         enqueue("""{"error":"storage unavailable"}""", 503)
-        val error = assertFailsWith<ApiException> { api.projects(session()) }
+        val error = assertFailsWith<ApiException> { api.tasks(session()) }
         assertEquals(503, error.status)
         assertTrue(error.message.orEmpty().contains("storage unavailable"))
     }

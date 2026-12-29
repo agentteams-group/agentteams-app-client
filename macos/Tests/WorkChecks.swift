@@ -36,7 +36,7 @@ func checkProjects() throws {
     precondition(b.stage == "待验收" && b.dependencies == ["a"] && b.parent == "p")
     precondition(items.count == 3 && items.contains(where:\.projectSummary))
     precondition(b.projectFiles.map(\.name) == ["result.md","summary.json"])
-    precondition(b.path == ["projects","p","tasks","b"] && b.query["team"] == "support")
+    precondition(b.path == ["tasks","b"] && b.query["team"] == "support")
     let foreign = project.merging(["team_id":JSONValue.string("other")]) { _,new in new }
     precondition((try? ProjectTasks.parse(foreign,workflow:workflow)) == nil)
     let extra = try ProjectTasks.parse(foreign,workflow:workflow.merging(["team_id":.string("other")]) { _,new in new })

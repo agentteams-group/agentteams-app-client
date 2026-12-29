@@ -591,16 +591,13 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
                 catch (error: ApiException) { if (error.status == 403) emptyList() else throw error }
             }?.let { value -> updateFor(s) { it.updatePrivateDirectories(teams = value) } }
             load("归档房间") { loadArchived() }
-            load("任务") { api.projects(s) }?.let { projects ->
-                val tasks = mutableListOf<BoardTask>()
+            run {
                 val attention = mutableListOf<WorkItem>()
-                projects.forEach { project ->
-                    val workflow = load("任务 ${project.title}") { api.workflow(s, project) }
-                    tasks += workflow?.boardTasks ?: mutable.value.tasks.filter { it.teamId == project.team_id && it.projectId == project.project_id }
-                    load("待办 ${project.title}") { api.attention(s, project) }?.let { items -> attention += items.filter { !it.resolved }.map { WorkItem(project, it) } }
+                for (team in mutable.value.teams) {
+                    load("待办 " + team.name) { api.attention(s, team) }?.let { attention += it }
                     if (!current(s)) return
                 }
-                val merged = tasks.associateBy { it.id }.toMutableMap()
+                val merged = mutableMapOf<String, BoardTask>()
                 val catalog = load("任务索引") {
                     try { api.tasks(s) } catch (error: ApiException) {
                         if (error.status == 404) TaskList() else throw error
@@ -609,13 +606,12 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
                 if (catalog != null) {
                     if (!catalog.complete) errors += "部分任务暂未同步"
                     catalog.tasks.forEach { record ->
-                        val project = projects.firstOrNull { it.project_id == record.project_id && it.team_id == record.team_id }
                         val key = "${record.team_id}/${record.project_id}/${record.task_id}"
-                        merged[key] = record.boardTask(project, merged[key])
+                        merged[key] = record.boardTask(null, null)
                     }
                 }
                 updateFor(s) { state ->
-                    val index = merged.values.filterNot { it.executionRoomId in state.deletedRooms }.sortedBy { it.id }
+                    val index = (if (catalog == null) state.tasks else merged.values).filterNot { it.executionRoomId in state.deletedRooms }.sortedBy { it.id }
                     val progress = if (catalog?.complete == true && errors.isEmpty() && state.archiveLoaded)
                         state.roomProgress.refresh(index, state.archivedRooms.map { it.room_id }.toSet()) else state.roomProgress
                     state.copy(taskIndexComplete = catalog?.complete == true, tasks = index, roomProgress = progress,

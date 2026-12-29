@@ -456,11 +456,7 @@ func localArtifactCatalog() async throws {
                                       password:#require(env["AT_IOS_PASSWORD"]))
     do {
         let records = try await api.tasks(session).tasks ?? []
-        var workflow = [BoardTask]()
-        for project in try await api.projects(session).projects ?? [] {
-            workflow += try await api.workflow(session,project:project).boardTasks
-        }
-        let tasks = TaskRecord.merge(records,workflow:workflow)
+        let tasks = TaskRecord.merge(records,workflow:[])
         var count = 0, downloaded = 0, verified = 0, nodes = 0
         for task in tasks {
             let listing = try await api.detail(ArtifactList.self,session,task:task,part:"files")

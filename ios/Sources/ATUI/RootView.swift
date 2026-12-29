@@ -396,9 +396,9 @@ public struct RootView: View {
             case "back":
                 if !store.path.isEmpty { store.path.removeLast() }
                 else { store.selectedTab = store.previousTab }
-            case "by_project","by_status","reset_board":
+            case "by_status","reset_board":
                 store.board = TaskBoardFilter()
-                store.board.byProject = scope == "by_project"
+                store.board.byProject = false
                 openRootTab(2,workspace:0)
             case "new_chat":
                 if let parent = store.assistantRooms.first(where:{ $0.id == target }) { store.startTopic(parent) }
@@ -520,8 +520,6 @@ public struct RootView: View {
                     Tabs(labels:["任务","产物","文件"],selected:$store.workspace)
                     if store.workspace == 0 {
                         Menu {
-                            Button("按状态") { store.board.byProject = false }
-                            Button("按项目") { store.board.byProject = true }
                             Button("反转顺序") { store.reversed.toggle() }
                             Button("已归档任务房间") { showArchives = true }
                             Button("刷新任务") { Task { await store.refresh() } }.disabled(store.loading)

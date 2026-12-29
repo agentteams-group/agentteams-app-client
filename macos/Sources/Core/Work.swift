@@ -54,8 +54,8 @@ struct WorkItemRecord: Identifiable {
         }
         return meta.text("completed_at")
     }
-    var path: [String] { workflowNode ? ["projects",project,"tasks",key] : ["tasks",key] }
-    var tracePath: [String] { (project.isEmpty ? ["tasks",root] : ["projects",project,"tasks",key]) + ["traces"] }
+    var path: [String] { ["tasks",key] }
+    var tracePath: [String] { ["tasks",root,"traces"] }
     var query: [String:String] { team.isEmpty ? [:] : ["team":team] }
 
     func related(_ other: Self) -> Bool { group == other.group && (root == other.root || !project.isEmpty) }

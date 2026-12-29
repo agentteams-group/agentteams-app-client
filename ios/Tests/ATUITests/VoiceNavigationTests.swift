@@ -38,7 +38,6 @@ final class VoiceNavigationTests: XCTestCase {
             ("第一条未读消息","first_unread"),
             ("前往根目录","root_folder"),
             ("查看最新的产物","latest_artifact"),
-            ("按项目展示","by_project"),
             ("打开最近文件","recent_file"),
             ("切换到状态视图","by_status"),
             ("打开最新回复","latest_reply"),

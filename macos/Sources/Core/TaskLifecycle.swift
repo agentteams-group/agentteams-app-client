@@ -59,41 +59,19 @@ extension WorkItemRecord {
     func canManage(_ detail:Object,level:Int?,teams:[Object]) -> Bool {
         guard !key.isEmpty,level == 1 || (level == 2 && !team.isEmpty &&
             teams.contains { $0.text("name") == team || $0.text("teamName") == team }) else { return false }
-        if workflowNode {
-            return !project.isEmpty && detail.text("task_id") == key && detail.text("project_id") == project
-                && detail.text("status") == status
-        }
         return main && detail.text("id") == key && detail.text("team") == team
             && detail.text("kind") == "main" && TaskPersist.taskStatus(detail.text("status"),watch:TaskPersist.decode(detail["persist"])) == status
     }
 
-    func cancellationBody(_ reason:String,meta:Object) -> Object {
-        var body:Object = ["reason":.string(reason)]
-        if workflowNode && !meta.text("submission_id").isEmpty { body["submissionId"] = meta["submission_id"] }
-        return body
-    }
 }
 
 extension APIClient {
     func cancelTask(_ s:AccountSession,task:WorkItemRecord,reason:String) async throws -> CancellationProjection {
         let reason = reason.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard !reason.isEmpty,task.cancellable,task.main || task.workflowNode else { throw APIError.invalidResponse }
-        var meta:Object = [:]
-        if task.workflowNode {
-            meta = try await controllerJSON(s,["tasks",task.key,"meta"],query:task.query)
-            guard meta.text("task_id") == task.key,meta.text("project_id") == task.project,
-                  meta.text("team_id").isEmpty || meta.text("team_id") == task.team else { throw APIError.invalidResponse }
-        }
+        guard !reason.isEmpty,task.cancellable,task.main else { throw APIError.invalidResponse }
         try Task.checkCancellation()
         let receipt = try await controllerJSON(s,task.path + ["cancel"],query:task.query,method:"POST",
-                                               body:task.cancellationBody(reason,meta:meta))
-        if task.workflowNode {
-            guard receipt.text("project_id") == task.project,
-                  receipt.text("team_id").isEmpty || receipt.text("team_id") == task.team,
-                  receipt.rows("nodes").contains(where:{ $0.text("id") == task.key && $0.text("status") == "cancelled" })
-            else { throw APIError.invalidResponse }
-            return .applied
-        }
+                                               body:["reason":.string(reason)])
         guard let result = receipt["task"]?.object,result.text("id") == task.key,
               result.text("team") == task.team,result.text("status") == "cancelled",
               let decision = receipt["cancellation"]?.object,!decision.text("id").isEmpty,decision.text("reason") == reason,

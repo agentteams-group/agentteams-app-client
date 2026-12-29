@@ -269,6 +269,11 @@ public struct WorkItem: Identifiable, Sendable {
     public let id: String
     public let item: AttentionItem
     public let projectTitle: String
+    public init(team: Team, item: AttentionItem) {
+        id = "\(team.name)/\(item.task_id)/\(item.event_id ?? item.kind)"
+        self.item = item
+        projectTitle = team.title
+    }
     public init(project: Project, item: AttentionItem) {
         id = "\(project.id)/\(item.task_id)/\(item.event_id ?? item.kind)"
         self.item = item; projectTitle = project.title
