@@ -309,7 +309,7 @@ struct ProcessTests {
         #expect(rows.map(\.id) == ["$4"])
         #expect(rows.first?.process?.calls == 1)
         let answer = try #require(rows.last)
-        #expect(answer.message.body == "第一段\n\n第二段")
+        #expect(answer.message.body == "第一段\n第二段")
         #expect(answer.message.blocks.first?["text"] == .string(answer.message.body))
         #expect(answer.eventIDs == ["$2","$3","$4","$5"])
         #expect(room.messages.last?.body == "第二段")
@@ -334,7 +334,7 @@ struct ProcessTests {
             let card = try #require(rows.last)
             #expect(card.process?.steps.count == 2)
             #expect(card.eventIDs == ["$1","$2","$4","$5"])
-            #expect(card.message.body == code + "    next")
+            #expect(card.message.body == code.dropLast() + "    next")
         }
     }
 

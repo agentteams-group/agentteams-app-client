@@ -2293,6 +2293,7 @@ private struct MessageBubble: View {
                 .id(file).id(store.session?.id)
         } else {
             regularAttachmentView(file,imageURI:imageURI)
+            ChatAudio(store:store,file:.workspace(file))
         }
         #else
         regularAttachmentView(file,imageURI:imageURI)

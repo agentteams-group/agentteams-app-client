@@ -237,7 +237,10 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
     val receipt = remember(room?.events) { room?.latestRevision }
     var topicAnchor by rememberSaveable { mutableStateOf<String?>(null) }
     val agents = state.agentIds
-    val visible = room?.timeline?.visibleMessages(agents).orEmpty()
+    val visible = remember(room?.timeline, agents, state.session?.userId, timeline) {
+        room?.timeline?.visibleMessages(agents).orEmpty()
+            .compactAnsweredQuestions(state.session?.userId.orEmpty(), agents, timeline)
+    }
     val topic = remember(visible, topicAnchor) { topicAnchor?.let { visible.topic(it) } }
     val thread = topic?.root
     var query by rememberSaveable { mutableStateOf<String?>(null) }
@@ -1802,6 +1805,11 @@ internal class ChatThumbnails {
                         onClick = { menu = false; teamFile(team, payload) })
                 }
             }
+        }
+    }
+    if (isAudioFile(filename) || info?.text("mimetype")?.startsWith("audio/") == true || message.content.text("msgtype") == "m.audio") {
+        key(message.id, url, state.session?.id) {
+            ChatAudio({ model.attachment(url, expectedSize = size).bytes }, ::open)
         }
     }
     if (message.videoAttachment) {

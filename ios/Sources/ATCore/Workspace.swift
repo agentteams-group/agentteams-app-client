@@ -132,7 +132,7 @@ public enum TaskWorkbench: String, CaseIterable, Sendable {
             case .video:
                 return !extensions.isDisjoint(with:["mp4","mov","m4v","webm"]) || matches(#"短剧|分镜|审片|视频(?:生成|剪辑|制作|创作|审阅|合成|任务|返工|工作台|$)|(?:制作|创作|生成|剪辑|合成|交付).{0,14}视频|\b(storyboard|video (editing|production|generation))\b"#)
             case .music:
-                return !extensions.isDisjoint(with:["mp3","wav","flac","m4a","ogg","aac"]) || matches(#"音乐制作|写歌|改歌|配乐|编曲|作曲|(?:创作|生成|制作|改编|写).{0,10}(歌曲|音乐|首歌)|\b(music production|(write|compose|produce|make) (a |an )?(song|soundtrack|score|music))\b"#)
+                return !extensions.isDisjoint(with:["mp3","wav","flac","m4a","ogg","aac"]) || matches(#"音乐制作|(?:创作|生成|制作|改编)[^。！？\n]*纯音乐|写歌|改歌|配乐|编曲|作曲|(?:创作|生成|制作|改编|写).{0,10}(歌曲|音乐|首歌)|\b(music production|(write|compose|produce|make) (a |an )?(song|soundtrack|score|music))\b"#)
             }
         }
     }

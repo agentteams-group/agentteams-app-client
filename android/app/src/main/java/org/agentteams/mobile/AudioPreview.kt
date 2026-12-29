@@ -15,6 +15,28 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
+
+@Composable
+internal fun ChatAudio(load: suspend () -> ByteArray, openOriginal: () -> Unit) {
+    var requested by remember { mutableStateOf(false) }
+    var data by remember { mutableStateOf<ByteArray?>(null) }
+    var failed by remember { mutableStateOf(false) }
+    val bytes = data
+    if (bytes != null) AudioPreview(bytes, openOriginal)
+    else if (!requested) {
+        androidx.compose.material3.TextButton(onClick = { requested = true }) {
+            Text(if (failed) "重试加载音频" else "加载音频")
+        }
+    } else {
+        Text("正在读取音频…")
+        LaunchedEffect(Unit) {
+            try { data = load() }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { failed = true; requested = false }
+        }
+    }
+}
 
 // Reuse the bounded preview payload without persisting another copy of the delivery.
 private class AudioBytes(private val bytes: ByteArray) : MediaDataSource() {

@@ -539,7 +539,12 @@ private struct FilePreviewPage: View {
                     if PreviewLimit.exceeded(ext,size:download.size) {
                         Label("已下载原件，文件超过预览上限。",systemImage:"arrow.down.doc")
                     } else {
+                        #if os(iOS)
+                        if file.playableAudio { InlineAudio { download }.id(url) }
+                        else { PreviewContent(url:url,source:source) }
+                        #else
                         PreviewContent(url:url,source:source)
+                        #endif
                     }
                     Spacer(minLength:0)
                     if let saved {
