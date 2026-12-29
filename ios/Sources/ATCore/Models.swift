@@ -175,6 +175,7 @@ public struct Project: Decodable, Identifiable, Sendable, Equatable {
 }
 
 public enum TaskStage: String, CaseIterable, Sendable {
+    case paused = "已暂停"
     case pending = "待开始", active = "进行中", review = "待验收", completed = "已完成", blocked = "受阻", cancelled = "已取消", unknown = "未知状态"
     public static func label(_ status: String) -> String {
         switch status {
@@ -190,6 +191,7 @@ public enum TaskStage: String, CaseIterable, Sendable {
         case "pending", "planned", "planning", "waiting": self = .pending
         case "assigned", "delegated", "acknowledged", "in_progress", "in-progress", "revision", "running", "active": self = .active
         case "submitted": self = .review
+        case "paused": self = .paused
         case "completed", "success", "done": self = .completed
         case "blocked", "failed", "error": self = .blocked
         case "cancelled", "canceled": self = .cancelled

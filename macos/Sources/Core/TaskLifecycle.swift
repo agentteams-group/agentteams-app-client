@@ -49,7 +49,7 @@ extension WorkItemRecord {
     // Controller taskStatusIsTerminal also includes revision and blocked.
     var terminal: Bool { ["completed","revision","blocked","cancelled"].contains(status) }
     var cancellable: Bool {
-        ["planned","pending","prepared","assigned","in_progress","submitted"].contains(status)
+        ["planned","pending","prepared","assigned","in_progress","submitted","paused"].contains(status)
     }
 
     func canCancel(_ detail:Object,level:Int?,teams:[Object]) -> Bool {
@@ -64,7 +64,7 @@ extension WorkItemRecord {
                 && detail.text("status") == status
         }
         return main && detail.text("id") == key && detail.text("team") == team
-            && detail.text("kind") == "main" && detail.text("status") == status
+            && detail.text("kind") == "main" && TaskPersist.taskStatus(detail.text("status"),watch:TaskPersist.decode(detail["persist"])) == status
     }
 
     func cancellationBody(_ reason:String,meta:Object) -> Object {

@@ -44,28 +44,19 @@ struct TaskWorkspaceContext {
     let room: String
     let detail: Object
 
-    init?(_ item: WorkItemRecord, detail: Object, kind: TaskWorkspaceKind = .development, files: [WorkFile] = []) {
+    init?(_ item: WorkItemRecord, detail: Object, kind: TaskWorkspaceKind = .development, files: [WorkFile] = [], manual: Bool = false) {
         guard !item.projectSummary, !detail.isEmpty else { return nil }
         let room = item.room.isEmpty ? WorkItemRecord.roomID(detail.text("roomId")) : item.room
         guard !room.isEmpty else { return nil }
         if let tags = detail["workbenches"] ?? item.raw["workbenches"] {
-            guard tags.strings.contains(kind.rawValue) else { return nil }
-        } else if kind == .music {
-            let names = detail.rows("artifacts").map { $0.text("name") } + (detail["deliverables"]?.strings ?? [])
-            let titles = [item.title] + detail.rows("nodes").map { $0.text("title") }
-            guard files.contains(where:kind.accepts) ||
-                    names.contains(where:{ TaskWorkspaceKind.audioTypes.contains(($0 as NSString).pathExtension.lowercased()) }) ||
-                    titles.contains(where:{ $0.range(of:#"音乐制作|写歌|改歌|创作歌曲|制作配乐|\bmusic production\b"#,options:[.regularExpression,.caseInsensitive]) != nil })
-            else { return nil }
-        } else if kind != .development {
-            let names = detail.rows("artifacts").map { $0.text("name").lowercased() }
-            let suffixes = kind == .ppt ? [".ppt",".pptx"] : [".mp4",".mov",".m4v",".webm"]
-            guard files.contains(where:kind.accepts) || names.contains(where:{ name in suffixes.contains(where:name.hasSuffix) }) else { return nil }
+            guard !manual, tags.strings.contains(kind.rawValue) else { return nil }
         } else {
-            let hints = [item.title,detail.text("spec"),detail.text("description")] +
+            let hints = [item.title,detail.text("title"),detail.text("spec"),detail.text("description")] +
                 detail.rows("nodes").map { $0.text("title") } + (detail["deliverables"]?.strings ?? [])
-            let pattern = #"研发|开发|编程|代码|重构|单元测试|前端|后端|修复.{0,10}(问题|缺陷|故障)|\b(bugfix|bug|coding|refactor|implement|github|git|repository|pull request)\b|\.(tsx?|jsx?|go|py|rs|java|vue)\b"#
-            guard hints.contains(where:{ $0.range(of:pattern,options:[.regularExpression,.caseInsensitive]) != nil }) else { return nil }
+            let names = detail.rows("artifacts").filter { $0["sensitive"] != .bool(true) }.map { $0.text("name") }
+                + (detail["deliverables"]?.strings ?? []) + files.filter { !$0.sensitive && !$0.directory }.map(\.name)
+            let detected = TaskWorkbench.discover(hints:hints,filenames:names).contains { $0.rawValue == kind.rawValue }
+            guard manual ? (item.main && !detected) : detected else { return nil }
         }
         self.kind = kind
         self.files = files.filter(kind.includesSource)

@@ -55,22 +55,23 @@ private struct PersistChip: View {
 
     private var watch: TaskPersist? { snapshot == nil ? record.persist : snapshot?.persist }
     private var status: String { snapshot?.status ?? task.status }
-    private var paused: Bool { status == "blocked" }
+    private var paused: Bool { status == "blocked" || status == "paused" || watch?.paused == true }
     private var label: String {
         if failed { return "刷新失败" }
+        if watch?.paused == true { return watch?.progress ?? "已暂停" }
         if paused { return "已暂停" }
         return watch?.progress ?? ""
     }
 
     var body: some View {
-        let inactive = failed || paused || watch?.state == "unavailable"
+        let inactive = failed || paused || watch?.state == "unavailable" || watch?.state == "usage_unavailable"
         let color = inactive ? (scheme == .dark ? Color.orange : Color(red:0.57,green:0.30,blue:0.02))
             : (scheme == .dark ? Color.mint : Color(red:0.02,green:0.40,blue:0.29))
         HStack {
-            if let watch, !["completed","cancelled","revision"].contains(status) {
+            if watch != nil, !["completed","cancelled","revision"].contains(status) {
                 Button { showing = true } label: {
                     HStack(spacing:6) {
-                        PersistSymbol(active:!failed && !paused && watch.state != "unavailable")
+                        PersistSymbol(active:!inactive)
                         Text("持续模式").font(.subheadline.weight(.medium))
                         Text("· " + label).font(.subheadline).lineLimit(1).minimumScaleFactor(0.8)
                         Image(systemName:"chevron.right").font(.caption2.bold()).opacity(0.7)
@@ -115,12 +116,14 @@ struct PersistControls: View {
     @Environment(\.scenePhase) private var scene
     @State private var editing = false
     @State private var target = ""
+    @State private var limits = PersistDraft()
     @State private var saving = false
     @State private var failure: String?
     @State private var stale = false
 
     private var canManage: Bool {
         guard let profile = store.profile, let user = store.session?.userID,
+              !["completed","cancelled","revision","blocked"].contains(snapshot?.status ?? task.status),
               !store.readOnly.contains(snapshot?.roomId ?? task.roomID ?? "") else { return false }
         return task.mayManageTask(profile:profile,userID:user,teams:store.teams)
     }
@@ -130,15 +133,16 @@ struct PersistControls: View {
         VStack(alignment:.leading,spacing:8) {
             HStack {
                 if let watch {
-                    PersistSymbol(active:!stale && snapshot?.status != "blocked" && watch.state != "unavailable")
+                    PersistSymbol(active:!stale && !watch.paused && snapshot?.status != "blocked" &&
+                        !["unavailable","usage_unavailable"].contains(watch.state))
                 }
                 Text("持续模式").font(.bar)
                 Spacer()
                 if saving { ProgressView() }
                 if !canManage {
-                    Text(watch == nil ? "未开启" : "已开启").font(.meta)
+                    Text(watch == nil ? "未开启" : watch?.paused == true ? "已暂停" : "已开启").font(.meta)
                 } else if watch != nil {
-                    Button("关闭",role:.destructive) { save("off") }.frame(minHeight:44)
+                    Button(watch?.paused == true ? "关闭并解除暂停" : "关闭",role:.destructive) { save("off") }.frame(minHeight:44)
                 } else {
                     Button(editing ? "收起" : "设置") { editing.toggle() }.frame(minHeight:44)
                 }
@@ -148,7 +152,13 @@ struct PersistControls: View {
                 if let goal = watch.goal, !goal.isEmpty {
                     Text(goal).font(.meta).foregroundStyle(Color.muted).textSelection(.enabled)
                 }
-                if let stamp = watch.checkedAt, let date = try? Date(stamp,strategy:.iso8601) {
+                if !watch.limitsSummary.isEmpty { Text(watch.limitsSummary).font(.meta) }
+                if watch.paused && snapshot?.status != "blocked" {
+                    Text("暂不派发新步骤。进行中的步骤仍可提交结果。关闭持续模式会解除暂停并移除限制。").font(.meta)
+                    if canManage { settings }
+                } else if watch.state == "usage_unavailable" {
+                    Text("暂时无法核实 Token 用量。请检查 Langfuse 上报，系统会自动重试。").font(.meta)
+                } else if let stamp = watch.checkedAt, let date = try? Date(stamp,strategy:.iso8601) {
                     Text("最近巡检回报 \(date.formatted(date:.abbreviated,time:.standard))").font(.meta).foregroundStyle(Color.muted)
                     if Date().timeIntervalSince(date) > 120 {
                         Text("超过两分钟没有新回报，请确认 Leader 是否在线。").font(.meta).foregroundStyle(.orange)
@@ -158,12 +168,17 @@ struct PersistControls: View {
                 Text("Leader 根据目标持续跟进，达标后停止巡检。关闭后保留任务进度。").font(.meta)
                 TextField("目标与验收条件（留空沿用任务目标）",text:$target,axis:.vertical)
                     .lineLimit(2...5).textFieldStyle(.roundedBorder)
-                Button("开启持续模式") { save("follow_up") }.buttonStyle(ActionStyle(primary:true))
+                settings
             }
             if let failure { ErrorBanner(text:failure) }
             if stale { Text("状态刷新失败，将自动重试").font(.meta).foregroundStyle(.orange) }
         }
         .disabled(saving).padding(5).panel()
+        .onChange(of:watch?.generation) {
+            limits = PersistDraft()
+            failure = nil
+            editing = false
+        }
         .task(id:scene) {
             guard scene == .active, let session = store.session else { return }
             while !Task.isCancelled {
@@ -182,16 +197,40 @@ struct PersistControls: View {
         }
     }
 
+    @ViewBuilder private var settings: some View {
+        let expired = watch?.needsDeadline == true
+        if !expired { Toggle("设置截止时间",isOn:$limits.limitTime) }
+        if expired || limits.limitTime {
+            DatePicker("截止时间",selection:$limits.deadline,in:Date()...,displayedComponents:[.date,.hourAndMinute])
+        }
+        TextField(watch?.state == "budget_reached" ? "新的 Token 总预算（必填）" : "Token 总预算（选填）",text:$limits.budget)
+            .keyboardType(.numberPad).textFieldStyle(.roundedBorder)
+        Text(watch == nil ? "设置预算需启用 Langfuse 用量上报。" : "恢复时沿用原目标和已用额度，未修改的限制保留。").font(.meta)
+        Button(watch == nil ? "开启持续模式" : "恢复任务") { save("follow_up") }.buttonStyle(ActionStyle(primary:true))
+    }
+
     private func save(_ mode: String) {
         guard let session = store.session, canManage, !saving else { return }
         saving = true
         failure = nil
+        let current = watch
+        let draft = limits
+        let goal = target.trimmingCharacters(in:.whitespacesAndNewlines)
         Task {
             defer { saving = false }
             do {
-                let updated = try await store.api.setPersist(session,task:task,mode:mode,goal:mode == "off" ? "" : target.trimmingCharacters(in:.whitespacesAndNewlines))
+                let updated = try await store.api.setPersist(session,task:task,mode:mode,goal:goal,current:current,
+                    deadline:mode == "off" ? nil : draft.selectedDeadline(current),
+                    maxTokens:mode == "off" ? nil : try draft.tokens())
                 guard session.id == store.session?.id else { return }
                 snapshot = updated
+                if let index = store.taskIndex.firstIndex(where:{ $0.task_id == task.taskID && task.belongsToSameProject(as:$0) }),
+                   !["completed","cancelled","blocked","revision"].contains(store.taskIndex[index].status ?? "") {
+                    store.taskIndex[index].status = updated.status
+                    store.taskIndex[index].persist = updated.persist
+                    store.tasks = TaskRecord.merge(store.taskIndex,workflow:store.tasks.filter { !$0.projectID.isEmpty })
+                }
+                limits = PersistDraft()
                 editing = false
                 stale = false
                 target = ""

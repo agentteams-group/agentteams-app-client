@@ -71,6 +71,7 @@ struct WorkSelection {
 }
 
 enum BoardStage: String {
+    case paused = "已暂停"
     case pending = "待办", assigned = "已派发", active = "进行中", review = "待验收", completed = "已完成"
     case blocked = "阻塞", revision = "需修订", failed = "失败", cancelled = "已取消", unknown = "未知"
 
@@ -89,7 +90,7 @@ enum BoardStage: String {
     var color: Color {
         switch self {
         case .assigned,.review: return Color(rgb:0x527da5)
-        case .active: return Color(rgb:0xcb9300)
+        case .active,.paused: return Color(rgb:0xcb9300)
         case .completed: return Color(rgb:0x00966a)
         case .blocked: return Color(rgb:0x8b5535)
         case .revision: return Color(rgb:0x94689b)
@@ -193,7 +194,7 @@ struct Workbench: View {
                                 if !matching.isEmpty {
                                     boardGroup("任务流程",stages:[.pending,.assigned,.active,.review,.completed],columns:columns,items:grouped)
                                     let other: [BoardStage] = grouped[.unknown] == nil ? [] : [.unknown]
-                                    boardGroup("需要关注",stages:[.blocked,.revision,.failed] + other,columns:min(3,columns),items:grouped)
+                                    boardGroup("需要关注",stages:[.paused,.blocked,.revision,.failed] + other,columns:min(3,columns),items:grouped)
                                     if grouped[.cancelled] != nil {
                                         boardGroup("已取消",stages:[.cancelled],columns:columns,items:grouped)
                                     }
@@ -374,6 +375,16 @@ struct TaskPanel: View {
                             }
                         }
                     }
+                    let other = TaskWorkspaceKind.allCases.compactMap { kind in
+                        TaskWorkspaceContext(item,detail:detail,kind:kind,files:files,manual:true)
+                    }
+                    if !other.isEmpty {
+                        Menu("更多工作台") {
+                            ForEach(other,id:\.kind) { context in
+                                Button(context.kind.title) { store.openWorkspace(context) }
+                            }
+                        }.fixedSize()
+                    }
                 }
             }
             ViewThatFits(in:.horizontal) {
@@ -475,10 +486,11 @@ struct TaskPanel: View {
         }
         do {
             let info = try await store.api.controllerJSON(s,item.path,query:item.query)
+            guard !Task.isCancelled, store.session?.id == s.id else { return }
             guard let task = info["task"]?.object,task.text("id") == item.key,task.text("team") == item.team else {
                 throw APIError.invalidResponse
             }
-            detail = task
+            applyWatch(task)
         } catch { errors.append("概要 · " + error.localizedDescription) }
         do { meta = try await store.api.controllerJSON(s,item.path + ["meta"],query:item.query) }
         catch { errors.append("事件 · " + error.localizedDescription) }
@@ -491,31 +503,58 @@ struct TaskPanel: View {
     @State private var watchError: String?
     @State private var watchRevision = 0
 
+    @State private var persistLimits = PersistDraft()
+    private var watch: TaskPersist? { TaskPersist.decode(detail["persist"]) }
+    private var canControl: Bool {
+        !archived && !item.terminal && (detail["persist"]?.object == nil || watch != nil) &&
+            item.canManage(detail,level:store.profile?.permissionLevel,teams:store.teams)
+    }
+
+    private func applyWatch(_ task: Object) {
+        detail = task
+        guard item.main, task.text("kind") == "main", !task.text("status").isEmpty,
+              let index = store.tasks.firstIndex(where:{ WorkItemRecord($0).id == item.id }),
+              !WorkItemRecord(store.tasks[index]).terminal else { return }
+        if store.tasks[index]["status"] != task["status"] || store.tasks[index]["persist"] != task["persist"] {
+            var updated = store.tasks[index]
+            updated["status"] = task["status"]
+            updated["persist"] = task["persist"]
+            store.tasks[index] = updated
+        }
+    }
+
     func updateWatch(_ mode: String) async {
-        guard let session = store.session, !savingWatch else { return }
+        guard let session = store.session, !savingWatch, canControl else { return }
         savingWatch = true
         watchRevision += 1
         defer { savingWatch = false }
-        let url = mode == "follow_up" ? persistGoal.trimmingCharacters(in:.whitespacesAndNewlines) : ""
         do {
+            let body = try TaskPersist.requestBody(mode:mode,goal:persistGoal.trimmingCharacters(in:.whitespacesAndNewlines),
+                current:watch,deadline:persistLimits.selectedDeadline(watch),maxTokens:mode == "off" ? nil : try persistLimits.tokens())
             let response = try await store.api.controllerJSON(session,item.path + ["persist"],query:item.query,
-                method:"POST",body:["mode":.string(mode),"goal":.string(url)])
-            guard let task = response["task"]?.object,task.text("id") == item.key,task.text("team") == item.team,
-                  (task["persist"]?.object?.text("mode") ?? "off") == mode,
-                  (url.isEmpty || task["persist"]?.object?.text("goal") == url) else { throw APIError.invalidResponse }
-            detail = task
+                method:"POST",body:body)
+            guard store.session?.id == session.id,
+                  let task = response["task"]?.object,task.text("id") == item.key,task.text("team") == item.team,
+                  (task["persist"]?.object?.text("mode") ?? "off") == mode else { throw APIError.invalidResponse }
+            let updated = TaskPersist.decode(task["persist"])
+            guard task.text("status") != "paused", updated?.paused != true,
+                  mode == "off" || updated != nil,
+                  body["goal"] == .string("") || updated?.goal == body["goal"]?.string,
+                  body["maxTokens"] == nil || task["persist"]?.object?["maxTokens"] == body["maxTokens"],
+                  body["deadline"] == nil || updated?.deadlineDate?.ISO8601Format() == body["deadline"]?.string
+            else { throw APIError.invalidResponse }
+            applyWatch(task)
+            persistLimits = PersistDraft()
             persistGoal = ""
             watchError = nil
         } catch { watchError = error.localizedDescription }
     }
 
     var persistPanel: some View {
-        let watch = detail["persist"]?.object
-        let labels = ["tracking":"跟进中","checking":"核对目标","pending":"等待首次巡检","unavailable":"读取失败"]
-        return VStack(alignment:.leading,spacing:6) {
+        VStack(alignment:.leading,spacing:6) {
             HStack {
                 if let watch {
-                    let paused = reducePersistMotion || item.status == "blocked" || watch.text("state") == "unavailable"
+                    let paused = reducePersistMotion || item.terminal || watch.paused || ["usage_unavailable","unavailable"].contains(watch.state)
                     TimelineView(.animation(minimumInterval: 1.0 / 24, paused: paused)) { time in
                         Image(systemName: "arrow.triangle.2.circlepath")
                             .foregroundStyle(Color.primary)
@@ -524,24 +563,36 @@ struct TaskPanel: View {
                     }.fixedSize()
                 }
                 Text("持续模式")
-                Text(item.status == "blocked" ? "已暂停" : labels[watch?.text("state") ?? ""] ?? "未开启")
+                Text(item.status == "blocked" ? "已暂停" : watch?.progress ?? "未开启")
                     .foregroundStyle(Color.muted)
                 Spacer()
-                if item.canManage(detail,level:store.profile?.permissionLevel,teams:store.teams) {
-                    Button(watch == nil ? "开启巡检" : "关闭巡检") {
-                        let mode = watch != nil ? "off" : "follow_up"
-                        Task { await updateWatch(mode) }
-                    }
+                if canControl, let watch {
+                    Button(watch.paused ? "关闭并解除暂停" : "关闭巡检") { Task { await updateWatch("off") } }
                 }
             }
             if let watch {
-                Text([watch.text("goal"),watch.text("checkedAt")]
+                Text([watch.goal,watch.checkedAt,watch.limitsSummary].compactMap { $0 }
                     .filter { !$0.isEmpty }.joined(separator:" · ")).textSelection(.enabled)
-            } else if !targets.isEmpty {
-                TextField("目标与验收条件（留空沿用任务目标）",text:$persistGoal)
+                if watch.paused && !item.terminal {
+                    Text("暂停派发新步骤，进行中的步骤仍可提交结果。关闭持续模式会解除暂停并移除限制。")
+                } else if watch.state == "usage_unavailable" {
+                    Text("暂时无法核实 Token 用量。请检查 Langfuse 上报，系统会自动重试。")
+                }
+            }
+            if canControl && (watch == nil || watch?.paused == true) {
+                if watch == nil { TextField("目标与验收条件（留空沿用任务目标）",text:$persistGoal) }
+                if watch?.needsDeadline != true { Toggle("设置截止时间",isOn:$persistLimits.limitTime) }
+                if watch?.needsDeadline == true || persistLimits.limitTime {
+                    DatePicker("截止时间",selection:$persistLimits.deadline,in:Date()...,displayedComponents:[.date,.hourAndMinute])
+                }
+                TextField(watch?.state == "budget_reached" ? "新的 Token 总预算（必填）" : "Token 总预算（选填）",text:$persistLimits.budget)
+                Text(watch == nil ? "设置预算需启用 Langfuse 用量上报。" : "恢复时沿用原目标和已用额度，未修改的限制保留。")
+                Button(watch == nil ? "开启持续模式" : "恢复任务") { Task { await updateWatch("follow_up") } }
             }
             if let watchError { Text(watchError).foregroundStyle(.red) }
-        }.font(.callout).disabled(savingWatch).task(id:item.id) {
+        }.font(.callout).disabled(savingWatch)
+        .onChange(of:watch?.generation) { persistLimits = PersistDraft() }
+        .task(id:item.id) {
             guard let session = store.session else { return }
             while !Task.isCancelled {
                 do {
@@ -549,9 +600,9 @@ struct TaskPanel: View {
                     if savingWatch { continue }
                     let revision = watchRevision
                     let info = try await store.api.controllerJSON(session,item.path,query:item.query)
-                    guard !Task.isCancelled,revision == watchRevision,let task = info["task"]?.object,
+                    guard !Task.isCancelled,store.session?.id == session.id,revision == watchRevision,let task = info["task"]?.object,
                           task.text("id") == item.key,task.text("team") == item.team else { continue }
-                    detail = task
+                    applyWatch(task)
                 } catch { if Task.isCancelled { return } }
             }
         }
