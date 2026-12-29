@@ -46,7 +46,14 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
 
 public final class APIClient: @unchecked Sendable {
     let transport: URLSession
-    public init(transport: URLSession? = nil) {
+    package let mediaCache: ChatMediaCache
+
+    public convenience init(transport: URLSession? = nil) {
+        self.init(transport: transport, mediaCache: .shared)
+    }
+
+    package init(transport: URLSession? = nil, mediaCache: ChatMediaCache) {
+        self.mediaCache = mediaCache
         if let transport { self.transport = transport }
         else {
             let config = URLSessionConfiguration.ephemeral

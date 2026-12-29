@@ -381,7 +381,7 @@ public final class AppStore {
         cancelHistoryWrites()
         if let session {
             messageCache?.removeAccount(session.id)
-            Task { await ChatMediaCache.shared.clear(session.id) }
+            Task { [api] in await api.mediaCache.clear(session.id) }
         }
         refreshing = nil; refreshed = false; loading = false
         fileFolders = [:]; fileTeam = ""; artifacts = ArtifactSelection()
@@ -517,7 +517,7 @@ public final class AppStore {
         executionSnapshot = nil
         matrix = MatrixState()
         syncRetry = UUID()
-        try await ChatMediaCache.shared.clearAll()
+        try await api.mediaCache.clearAll()
         try await messageCache?.clear()
     }
 

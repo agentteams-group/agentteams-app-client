@@ -49,7 +49,7 @@ extension APIClient {
     public func localFile(_ session: AccountSession, file: WorkspaceFile) async throws -> FileDownload {
         guard let name = file.localName else { throw APIError.invalidAddress }
         if case let .matrix(mxc) = file.source {
-            return try await ChatMediaCache.shared.original(session,mxc:mxc,name:name) {
+            return try await mediaCache.original(session,mxc:mxc,name:name) {
                 try await self.media(mxc:mxc,operation:"download") { path in
                     let request = try self.fileRequest(session,path:path,query:[:],matrix:true)
                     // Only retry reads of immutable Matrix media. Never cache a partial original.
