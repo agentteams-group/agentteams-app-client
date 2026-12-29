@@ -333,9 +333,8 @@ extension ChatMessage {
         let newlines = CharacterSet.newlines
         for part in parts where !part.isEmpty {
             if !text.isEmpty {
-                let paragraph = text.last?.isNewline == true || part.first?.isNewline == true
                 while text.last?.isNewline == true { text.removeLast() }
-                text += paragraph ? "\n\n" : "\n"
+                text += "\n"
             }
             text += part.drop(while:{ $0.isNewline })
         }

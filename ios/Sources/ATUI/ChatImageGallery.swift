@@ -79,6 +79,7 @@ struct ChatReferenceList: View {
                     } label: {
                         FileRow(store:store,item:.team(file)).metadata(largeText:typeSize.isAccessibilitySize,chat:true)
                     }.buttonStyle(.plain).navigationLinkIndicatorVisibility(.hidden)
+                    ChatAudio(store:store,file:.team(file))
                 }
                 if documents.count > 3 {
                     Button(expanded ? "收起文件" : "展开其余 \(documents.count - 3) 个文件") {

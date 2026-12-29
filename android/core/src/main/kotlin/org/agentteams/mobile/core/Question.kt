@@ -89,6 +89,27 @@ data class QuestionRequest(val requestId: String, val roomId: String, val eventI
     }
 }
 
+/** Keep the source event reachable when the card already displays this user's answer. */
+fun List<ChatMessage>.compactAnsweredQuestions(user: String, agents: Set<String>, history: List<ChatMessage>): List<ChatMessage> {
+    if (user.isBlank() || none { it.sender == user && "com.agentteams.answer" in it.content }) return this
+    val rows = mutableListOf<ChatMessage>()
+    for (item in this) {
+        val card = rows.lastOrNull()
+        if (item.sender == user && card != null && item.questionAnswerTo(card, agents) != null &&
+            !item.hasFile && item.relatedFiles.isEmpty() && item.fileRefs.isEmpty() && item.blocks.isEmpty() &&
+            "url" !in item.content && "org.agentteams.task_artifact" !in item.content) {
+            val question = QuestionRequest.parse(card, "").single()
+            if (question.receipt(history) == "answered" &&
+                question.submissions(user, history).singleOrNull()?.text("answer") == item.content.obj("com.agentteams.answer")?.text("answer")) {
+                rows[rows.lastIndex] = card.copy(sourceIds = card.sourceIds + item.sourceIds + item.id + item.revisionId)
+                continue
+            }
+        }
+        rows += item
+    }
+    return rows
+}
+
 /** Shorten only a generated answer immediately following its original question. */
 fun ChatMessage.questionAnswerTo(previous: ChatMessage?, agents: Set<String>): String? {
     val answer = content.obj("com.agentteams.answer") ?: return null

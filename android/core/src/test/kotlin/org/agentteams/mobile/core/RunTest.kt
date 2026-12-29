@@ -570,7 +570,7 @@ class RunTest {
         }
         val rows = visibleTimeline(listOf(thought("p"), a, b, thought("q")), setOf(a.sender))
         val card = rows.single()
-        assertEquals("第一段\n\n\n    code\n\n    第二段", card.body)
+        assertEquals("第一段\n\n\n    code\n    第二段", card.body)
         assertEquals(2, card.runProcess?.blocks?.size)
         assertTrue(listOf("a","b","p","q").all { card.containsEvent(it) })
     }
@@ -656,7 +656,7 @@ class RunTest {
             put("rel_type", "m.thread"); put("event_id", "other")
         })
         val rows = visibleTimeline(listOf(ack, peer, a, topic, b), setOf(a.sender, peer.sender))
-        assertEquals(listOf("第一段\n\n第二段", "另一位", "另一话题"), rows.map { it.body })
+        assertEquals(listOf("第一段\n第二段", "另一位", "另一话题"), rows.map { it.body })
         val joined = rows.first()
         assertEquals("ack", joined.previewId)
         assertEquals(joined.body, joined.blocks.single().text("text"))

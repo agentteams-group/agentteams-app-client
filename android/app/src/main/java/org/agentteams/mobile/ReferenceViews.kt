@@ -100,6 +100,11 @@ internal val referenceSaver = Saver<List<FileReference>, String>(
     }
     var expanded by rememberSaveable { mutableStateOf(false) }
     (if (expanded) files else files.take(3)).forEach { ref ->
+        if (team != null && ref in media && isAudioFile(ref.name)) {
+            key(ref.key, team.name, state.session?.id) {
+                ChatAudio({ model.workspaceFile(requireNotNull(ref.pathFor(team)), team.name).bytes }) { preview(ref) }
+            }
+        }
         ReferencedFile(ref,team,preview,thumbnails) {
             require(canLoad && team != null)
             model.workspaceFile(requireNotNull(ref.pathFor(team)), team.name).bytes

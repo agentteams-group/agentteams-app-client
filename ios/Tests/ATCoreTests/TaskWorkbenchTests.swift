@@ -3,6 +3,7 @@ import Testing
 @testable import ATCore
 
 @Test func discoverMissingWorkbenches() {
+    #expect(TaskWorkbench.discover(hints:["创作 60 秒抒情慢歌风原创纯音乐"]) == [.music])
     #expect(TaskWorkbench.discover(hints:["修复登录崩溃","给短剧配乐","演示稿"]) == TaskWorkbench.allCases)
     #expect(TaskWorkbench.discover(hints:["annual report"],filenames:["demo.FLAC","diff.patch"]) == [.development,.music])
     #expect(TaskWorkbench.discover(hints:["总结本周工作"]).isEmpty)

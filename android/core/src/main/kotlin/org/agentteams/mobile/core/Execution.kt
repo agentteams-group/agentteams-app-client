@@ -230,9 +230,8 @@ private fun List<ChatMessage>.liveAnswer(): ChatMessage {
         for (part in segments) {
             if (part.body.isEmpty()) continue
             if (isNotEmpty()) {
-                val paragraph = last() in "\r\n" || part.body.first() in "\r\n"
                 while (isNotEmpty() && last() in "\r\n") deleteCharAt(lastIndex)
-                append(if (paragraph) "\n\n" else "\n")
+                append('\n')
             }
             append(part.body.trimStart('\r', '\n'))
         }

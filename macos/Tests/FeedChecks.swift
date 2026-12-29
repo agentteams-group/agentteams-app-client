@@ -148,7 +148,7 @@ func checkFeed() throws {
     streaming.ingest(try [sampleEvent("$t1",1,streamThought),partial("$a",2,"正文\n\n"),
         partial("$b",3,"\n    code"),sampleEvent("$t2",4,streamThought)])
     let live = RoomFeed(streaming,agents:agents)
-    precondition(live.bubbles.count == 1 && live.bubbles.first?.text == "正文\n\n    code")
+    precondition(live.bubbles.count == 1 && live.bubbles.first?.text == "正文\n    code")
     precondition(live.process["$b"]?.count == 2 && live.root(for:"$t2",in:streaming) == "$a")
     let firstPreview = try partial("$p",1,"准备执行",segment:false)
     turns.ingest([firstPreview])

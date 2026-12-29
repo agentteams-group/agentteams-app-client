@@ -774,6 +774,14 @@ struct Timeline: View {
                 ChatVideo(store:store,file:media).id(media.id)
             } else {
                 FileRow(file:media,chat:true,chatStore:store) { store.preview = media }
+                if TaskWorkspaceKind.audioTypes.contains(media.type), !media.sensitive, !media.tooLargeToPreview,
+                   let login = store.signed {
+                    InlineAudio {
+                        let data = try await media.read(login,limit:WorkFile.previewLimit)
+                        guard store.session?.id == login.account.id else { return nil }
+                        return try FileDownload(previewing:data,name:media.name)
+                    }.id(media.id).id(login.account.id)
+                }
             }
             if !media.videoMessage, let task = media.task {
                 Button { store.openTask(task) } label: {

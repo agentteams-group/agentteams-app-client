@@ -666,7 +666,9 @@ struct FilePreview: View {
         Task { await save(data) }
     }
     @ViewBuilder func content(_ data: Data) -> some View {
-        if let player {
+        if TaskWorkspaceKind.audioTypes.contains(file.type) {
+            InlineAudio { try FileDownload(previewing:data,name:file.name) }.id(file.id)
+        } else if let player {
             ChatMoviePlayer(player:player,download:{ Task { await download() } },save:{ choosingVideoSpace = true })
                 .confirmationDialog("保存副本",isPresented:$choosingVideoSpace) {
                     Button("个人文件") { requestCopy(data,to:"") }
