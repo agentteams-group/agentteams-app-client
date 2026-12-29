@@ -265,8 +265,11 @@ private struct CardPage: View {
             Detail(
                 card: item, approve: { confirmation = item.confirmation(allow: $0) }, compose: { compose = true },
                 stop: { confirmation = .stop },
-                persist: { mode, target in
-                    Task { await store.submit(.persist(item, mode, target), transaction: transaction) }
+                persist: { mode, target, deadline, budget in
+                    Task {
+                        await store.submit(.persist(item, mode, target, deadline: deadline, maxTokens: budget),
+                                           transaction: transaction)
+                    }
                 }
             )
             .disabled(store.busy)

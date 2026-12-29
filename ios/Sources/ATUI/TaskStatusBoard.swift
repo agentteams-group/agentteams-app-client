@@ -211,11 +211,12 @@ struct TaskStatusBoard: View {
 }
 
 extension TaskStage {
-    static let boardOrder: [TaskStage] = [.blocked,.review,.active,.pending,.completed,.cancelled,.unknown]
+    static let boardOrder: [TaskStage] = [.paused,.blocked,.review,.active,.pending,.completed,.cancelled,.unknown]
     var needsEndDate: Bool { self == .completed || self == .blocked || self == .cancelled || self == .review }
     var boardSymbol: String {
         switch self {
         case .blocked: "nosign"
+        case .paused: "pause.circle"
         case .review: "clock"
         case .active: "circle.lefthalf.filled"
         case .pending: "circle.dashed"
@@ -227,7 +228,7 @@ extension TaskStage {
     var boardTint: Color {
         switch self {
         case .blocked: .paired(0xB63732,0xFF9186)
-        case .review: .paired(0xCE840A,0xF1BA59)
+        case .review,.paused: .paired(0xCE840A,0xF1BA59)
         case .active: .paired(0x337AB8,0x89BEFF)
         case .completed: .rgb(0x29CA65)
         case .pending: .muted

@@ -43,6 +43,59 @@ class ApiTest {
         assertTrue(row("""{"org.agentteams.approval":{"id":"a"}}""").readableHistoryItem())
     }
 
+    @Test fun pauseIsDerivedFromLimitsWithoutLosingTheExecutionPhase() {
+        val watch = PersistWatch("follow_up", "pending", "v1", deadline = "2020-01-01T00:00:00Z")
+        val record = TaskList.Record("id", "title", "paused", task_kind = "main", persist = watch)
+        val task = record.boardTask(null, null)
+        assertEquals(TaskStage.PAUSED, task.stage)
+        assertTrue(task.canCancel)
+        assertEquals("已到截止时间", task.persist?.reason)
+        val detail = TaskMetadata(status = "submitted", persist = watch)
+        assertEquals(TaskStage.PAUSED, task.withMetadata(detail).stage)
+        assertEquals(TaskStage.REVIEW, task.withMetadata(detail.copy(persist = null)).stage)
+        assertEquals(TaskStage.BLOCKED, task.withMetadata(detail.copy(status = "blocked")).stage)
+        assertEquals(TaskStage.COMPLETED, task.withMetadata(detail.copy(status = "completed")).stage)
+        assertEquals(TaskStage.REVIEW, task.copy(kind = "sub").withMetadata(detail).stage)
+        val stale = watch.copy(state = "usage_unavailable", deadline = null, maxTokens = 10)
+        assertFalse(stale.paused)
+        assertFalse(stale.canResume)
+        assertTrue(stale.limitSummary.contains("未知"))
+        assertNotNull(PersistLimits.validate(watch, null, 500))
+        assertNotNull(PersistLimits.validate(stale, "invalid", 500))
+        assertNotNull(PersistLimits.validate(stale, null, 9_007_199_254_740_992L))
+        assertNotNull(PersistLimits.validate(stale, null, 0))
+    }
+
+    @Test fun resumeKeepsGoalAndGenerationAndRaisesTotalAboveUsage() = runBlocking {
+        val task = BoardTask("blue//same", "same", "", "blue", "任务", "", "paused", "leader", null, null, kind = "main")
+        val watch = PersistWatch("follow_up", "budget_reached", "v1", "目标", maxTokens = 100, tokensUsed = 125)
+        assertTrue(watch.canResume)
+        assertFalse(watch.copy(generation = "").canResume)
+        assertNotNull(PersistLimits.validate(watch, null, null))
+        assertNotNull(PersistLimits.validate(watch, null, 125))
+        val deadline = "2099-01-01T00:00:00Z"
+        assertNull(PersistLimits.validate(watch, deadline, 126))
+        enqueue("""{"task":{"id":"same","team":"blue","persist":{"mode":"follow_up","state":"pending","generation":"v2","goal":"目标","deadline":"$deadline","maxTokens":126,"tokensUsed":125}}}""")
+        val paused = task.copy(persist = watch)
+        assertFailsWith<IllegalStateException> {
+            api.setPersist(session(), paused, "follow_up", watch.goal, watch.generation, deadline, 125)
+        }
+        assertFailsWith<IllegalArgumentException> {
+            api.setPersist(session(), paused, "follow_up", watch.goal, "stale", deadline, 126)
+        }
+        val saved = api.setPersist(session(), paused, "follow_up", watch.goal, watch.generation, deadline, 126)
+        assertEquals("v2", saved?.generation)
+        assertEquals(125L, saved?.tokensUsed)
+        assertEquals(buildJsonObject {
+            put("mode", "follow_up"); put("goal", watch.goal); put("generation", "v1")
+            put("deadline", deadline); put("maxTokens", 126)
+        }, json.parseToJsonElement(server.takeRequest().body.readUtf8()))
+        enqueue("""{"task":{"id":"same","team":"blue","persist":null}}""")
+        assertNull(api.setPersist(session(), task, "off", generation = "v2"))
+        assertEquals(buildJsonObject { put("mode", "off"); put("generation", "v2") },
+            json.parseToJsonElement(server.takeRequest().body.readUtf8()))
+    }
+
     @Test fun healthEventsAreScopedDatedAndUnique() {
         val manager = Assistant("lead", modelHealthReminders = listOf(
             ModelHealthReminder("b", "timeout", "2026-12-23T01:00:01Z", "other"),

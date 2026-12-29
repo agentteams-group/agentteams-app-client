@@ -230,7 +230,7 @@ struct TaskDetailView: View {
             roomCheck += 1
             return
         }
-        let stage = TaskStage(status:record?.status ?? snapshot?.status ?? task.status)
+        let stage = TaskStage(status:displayStatus)
         if snapshot?.handoffFailed == true && stage == .pending {
             hint = "任务启动失败，请查看任务事件"
         } else if stage == .pending {
@@ -247,6 +247,12 @@ struct TaskDetailView: View {
         return [String(refresh),record?.status ?? task.status,record?.room_id ?? ""] + records.map { $0.task_id + "/" + ($0.status ?? "") }.sorted()
     }
     private var nodes: [TaskNode] { snapshot?.nodes ?? [] }
+    private var displayStatus: String {
+        let indexed = record?.status ?? task.status
+        if ["completed","cancelled","blocked","revision"].contains(indexed) { return indexed }
+        let status = snapshot?.status ?? indexed
+        return TaskPersist.taskStatus(status,watch:snapshot == nil ? record?.persist : snapshot?.persist)
+    }
     private var record: TaskRecord? { store.taskIndex.first { task.belongsToSameProject(as:$0) && $0.task_id == task.taskID } }
 
     private var title: some View {
@@ -255,7 +261,7 @@ struct TaskDetailView: View {
             Text(snapshot?.title ?? task.title).font(.section).lineLimit(size.isAccessibilitySize ? nil : 2)
                 .accessibilityAddTraits(.isHeader)
             if !size.isAccessibilitySize { Spacer() }
-            let state = snapshot?.status ?? task.status
+            let state = displayStatus
             let tint = TaskStage(status:state).color
             Status(value:state).foregroundStyle(tint)
                 .padding(.horizontal,7).padding(.vertical,3).background(tint.opacity(0.09),in:Capsule())
@@ -328,7 +334,7 @@ struct TaskDetailView: View {
     }
 
     private var overviewCard: some View {
-        let state = snapshot?.status ?? task.status
+        let state = displayStatus
         let stage = TaskStage(status:state)
         let progress = nodes.isEmpty ? store.taskProgress[task.id] : TaskProgress(nodes:nodes)
         let detail = BoardDates.detail(meta,stage:stage)
@@ -417,11 +423,16 @@ struct TaskDetailView: View {
     }
 
     private var overview: some View {
-        let stage = TaskStage(status:snapshot?.status ?? task.status)
-        let choices = TaskWorkbench.selected(snapshot?.workbenches ?? meta["workbenches"]?.strings ?? [])
+        let stage = TaskStage(status:displayStatus)
+        let tags = snapshot?.workbenches ?? meta["workbenches"]?.strings ?? record?.workbenches
+        let hints = [task.title, snapshot?.spec ?? "", snapshot?.title ?? ""] + nodes.compactMap(\.title)
+        let choices = tags.map(TaskWorkbench.selected) ?? TaskWorkbench.discover(
+            hints:hints,filenames:files.filter { !$0.sensitive }.map(\.name))
+        let other = tags == nil && (meta["task_kind"]?.string ?? record?.task_kind) == "main"
+            ? TaskWorkbench.allCases.filter { !choices.contains($0) } : []
         return VStack(alignment: .leading, spacing: 12) {
             overviewCard
-            if !choices.isEmpty {
+            if !choices.isEmpty || !other.isEmpty {
                 VStack(alignment:.leading,spacing:10) {
                     Text("任务工作台").font(.bar)
                     ScrollView(.horizontal, showsIndicators:false) {
@@ -431,9 +442,22 @@ struct TaskDetailView: View {
                                     .buttonStyle(ActionStyle(primary:workbench == choice))
                                     .accessibilityAddTraits(workbench == choice ? .isSelected : [])
                             }
+                            if !other.isEmpty {
+                                Menu {
+                                    ForEach(other,id:\.self) { choice in
+                                        Button(choice.title) { workbench = choice }
+                                    }
+                                    if let workbench, other.contains(workbench) {
+                                        Button("收起工作台") { self.workbench = nil }
+                                    }
+                                } label: {
+                                    Label(workbench.flatMap { other.contains($0) ? $0.title : nil } ?? "更多工作台",
+                                          systemImage:"ellipsis.circle").frame(minHeight:44)
+                                }
+                            }
                         }
                     }
-                    if let workbench, choices.contains(workbench) {
+                    if let workbench, choices.contains(workbench) || other.contains(workbench) {
                         let matches = files.filter(workbench.accepts)
                         if matches.isEmpty {
                             Text(loading ? "正在读取交付文件…" : filesFailed ? "交付文件读取失败" : "暂无相关交付文件").font(.meta).foregroundStyle(Color.muted)
@@ -450,7 +474,7 @@ struct TaskDetailView: View {
             }
             #if os(iOS)
             if (meta["task_kind"]?.string ?? record?.task_kind) == "main", snapshot != nil,
-               stage != .completed, stage != .cancelled {
+               stage != .completed, stage != .cancelled, displayStatus != "revision" {
                 PersistControls(store:store, task:task, snapshot:$snapshot).id(task.id)
             }
             #endif
@@ -817,7 +841,7 @@ extension TaskStage {
         switch self {
         case .pending, .cancelled, .unknown: return .muted
         case .active: return .running
-        case .review: return .waiting
+        case .review, .paused: return .waiting
         case .completed: return .success
         case .blocked: return .danger
         }

@@ -11,7 +11,7 @@ private let terminalTaskStatuses: Set<String> = ["completed","revision","blocked
 extension BoardTask {
     var cancellable: Bool {
         switch stage {
-        case .pending, .review: return true
+        case .pending, .review, .paused: return true
         case .active: return status != "revision"
         default: return false
         }

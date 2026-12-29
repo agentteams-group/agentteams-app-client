@@ -305,10 +305,28 @@ export class Client {
     board.questions = board.questions.filter(q => !this.submitted.has(questionKey(q))).sort((a,b) => b.time - a.time)
     board.approvals = board.approvals.filter(a => !this.submitted.has(a.event)).sort((a,b) => b.time - a.time)
     const labels: Record<string,string> = { planned: '待开始', assigned: '已派发', in_progress: '进行中',
-      running: '执行中', submitted: '待验收', blocked: '阻塞', completed: '已完成', failed: '失败' }
+      running: '执行中', submitted: '待验收', blocked: '阻塞', completed: '已完成', failed: '失败',
+      paused: '已暂停', cancelled: '已取消' }
     for (const task of (tasks.tasks ?? []).slice(0,40)) {
       if (task.task_kind !== 'execution' && valid(task.title)) {
-        board.tasks.push(new Item(labels[task.status] || task.status || '任务', task.title))
+        let label = labels[task.status] || task.status || '任务'
+        let detail = task.title
+        const watch = task.persist
+        if (task.status === 'paused' && watch?.state === 'expired') {
+          label = '已暂停 · 已到截止时间'
+          const cutoff = Date.parse(watch.deadline)
+          if (Number.isFinite(cutoff)) detail += '\n截止时间（本地）' + new Date(cutoff).toLocaleString()
+          detail += '\n请在任务详情或任务房间延长截止时间。'
+        } else if (task.status === 'paused' && watch?.state === 'budget_reached') {
+          label = '已暂停 · Token 预算已用完'
+          if (Number.isSafeInteger(watch.tokensUsed) && Number.isSafeInteger(watch.maxTokens)) {
+            detail += '\n已上报 ' + watch.tokensUsed + ' / ' + watch.maxTokens + ' Token'
+          }
+          detail += '\n请在任务详情或任务房间提高总预算。'
+        } else if (watch?.state === 'usage_unavailable' && ['assigned', 'in_progress', 'submitted'].includes(task.status)) {
+          detail += '\n等待用量上报，暂缓巡检。'
+        }
+        board.tasks.push(new Item(label, detail))
       }
     }
     return board

@@ -17,7 +17,7 @@ data class Item(
 ) {
     val key get() = listOf(label, route.room, event, question?.id.orEmpty()).joinToString("/")
     val pending get() = approval != null || question != null
-    val alert get() = pending || label in listOf("提醒", "@我", "受阻", "已完成")
+    val alert get() = pending || label in listOf("提醒", "@我", "受阻", "已暂停", "已完成")
 }
 
 fun Approval.allowed(): Boolean {
@@ -107,7 +107,10 @@ fun assemble(state: MatrixState, user: String, profile: Profile, managers: List<
     }
     for (task in tasks.take(40)) {
         if (task.task_kind == "execution") continue
-        val label = when (task.status) {
+        val paused = task.task_kind == "main" && task.persist?.paused == true &&
+            task.status in setOf("planned", "assigned", "in_progress", "submitted")
+        val label = when (if (paused) "paused" else task.status) {
+            "paused" -> "已暂停"
             "failed", "error", "blocked" -> "受阻"
             "completed", "success", "done" -> "已完成"
             "running", "active", "in_progress" -> "进行中"
@@ -117,7 +120,8 @@ fun assemble(state: MatrixState, user: String, profile: Profile, managers: List<
         }
         items += Item(label, Route(task.team_id, task.assigned_to, ""), task.project_id + "/" + task.task_id, task.title,
             task = task.takeIf { it.task_kind == "main" && (label in setOf("进行中", "待执行", "待验收") || it.persist != null) },
-            mayManage = profile.isPlatformAdmin || teams.any { it.matches(task.team_id) && it.isAdmin(profile, user) })
+            mayManage = profile.isPlatformAdmin || (profile.permissionLevel == 2 && task.team_id.isNotBlank() &&
+                teams.singleOrNull { it.matches(task.team_id) }?.isAdmin(profile, user) == true))
     }
     return Board(routes, items.distinctBy { it.key }, managers.healthNotices(user))
 }
@@ -134,7 +138,8 @@ suspend fun ApiClient.board(s: AccountSession): Board = coroutineScope {
 }
 
 sealed interface Action {
-    data class Persist(val item: Item, val mode: String, val target: String = ""): Action
+    data class Persist(val item: Item, val mode: String, val target: String = "",
+                       val deadline: String? = null, val maxTokens: Long? = null): Action
     data class Message(val route: Route, val text: String, val parent: Item? = null): Action
     data class Decision(val item: Item, val allow: Boolean): Action
     data class Answer(val item: Item, val selected: Map<String, Set<String>>, val custom: Map<String, String>): Action
@@ -152,7 +157,12 @@ suspend fun ApiClient.perform(s: AccountSession, fresh: Board, action: Action, t
         is Action.Persist -> {
             current(action.item)
             check(action.item.mayManage)
-            setPersist(s, requireNotNull(action.item.task).boardTask(null, null), action.mode, action.target)
+            val record = requireNotNull(action.item.task)
+            if (action.mode == "follow_up") {
+                PersistLimits.validate(record.persist, action.deadline, action.maxTokens)?.let { error(it) }
+            }
+            setPersist(s, record.boardTask(null, null), action.mode, record.persist?.goal ?: action.target,
+                generation = record.persist?.generation, deadline = action.deadline, maxTokens = action.maxTokens)
         }
         is Action.Message -> {
             if (action.parent == null) check(action.route in fresh.routes)

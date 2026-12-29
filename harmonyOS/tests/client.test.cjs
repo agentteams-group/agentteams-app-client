@@ -32,6 +32,7 @@ class Server {
   archived = []
   level = 1
   teams = []
+  tasks = [{ title: '构建', status: 'in_progress' }]
   async request(url, method, token, body) {
     assert.equal(new URL(url).origin, host)
     const path = new URL(url).pathname
@@ -53,7 +54,7 @@ class Server {
         return JSON.stringify({ managers: [{ name: 'default', roomID: room, matrixUserID: agent }] })
       case '/api/v1/teams': return JSON.stringify({ teams: this.teams })
       case '/api/v1/task-rooms/archived': return JSON.stringify({ rooms: this.archived })
-      case '/api/v1/tasks': return JSON.stringify({ tasks: [{ title: '构建', status: 'in_progress' }] })
+      case '/api/v1/tasks': return JSON.stringify({ tasks: this.tasks })
       case '/_matrix/client/v3/sync':
         assert.equal(JSON.parse(new URL(url).searchParams.get('filter')).room.timeline.limit, 50)
         return JSON.stringify({ rooms: { join: { [room]: {
@@ -93,6 +94,25 @@ test('task status, direct message, mentions and transaction', async () => {
     method: 'PUT', path: '/_matrix/client/v3/rooms/!dm%3Ademo/send/m.room.message/tx',
     body: { body: '@manager 查询进度', msgtype: 'm.text', 'm.mentions': { user_ids: [agent] } }
   })
+})
+
+test('task list explains pauses without treating delayed usage or terminal tasks as paused', async () => {
+  const server = new Server()
+  const budget = { state: 'budget_reached', maxTokens: 100, tokensUsed: 125 }
+  server.tasks = [
+    { title: '报告', status: 'paused', persist: { state: 'expired', deadline: '2030-01-01T00:00:00Z' } },
+    { title: '评审', status: 'paused', persist: budget },
+    { title: '检查', status: 'in_progress', persist: { state: 'usage_unavailable' } },
+    { title: '部署', status: 'completed', persist: budget },
+    { title: '旧任务', status: 'paused' },
+  ]
+  const { board } = await start(server)
+  assert.deepEqual(board.tasks.map(t => t.title), ['已暂停 · 已到截止时间', '已暂停 · Token 预算已用完', '进行中', '已完成', '已暂停'])
+  assert.match(board.tasks[0].text, /延长截止时间/)
+  assert.match(board.tasks[1].text, /125 \/ 100 Token/)
+  assert.match(board.tasks[2].text, /暂缓巡检/)
+  assert.equal(board.tasks[3].text, '部署')
+  assert.deepEqual(server.writes, [])
 })
 
 test('low risk tool approval links to source and cannot be submitted twice', async () => {

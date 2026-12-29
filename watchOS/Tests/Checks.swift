@@ -21,7 +21,20 @@ private final class Stub: URLProtocol {
         case "tasks": result = #"{"tasks":[{"title":"Build","status":"in_progress","task_id":"build","task_kind":"main","team_id":"dev","persist":{"mode":"follow_up","generation":"one","state":"tracking"}}]}"#
         case "persist":
             precondition(request.httpMethod == "POST" && url.path == "/api/v1/tasks/build/persist" && url.query == "team=dev")
-            result = #"{"task":{"id":"build","team":"dev"}}"#
+            let stream = request.httpBodyStream!
+            stream.open()
+            defer { stream.close() }
+            var buffer = [UInt8](repeating: 0, count: 8192)
+            let count = stream.read(&buffer, maxLength: buffer.count)
+            let payload = try! JSONDecoder().decode([String: JSONValue].self, from: Data(buffer.prefix(count)))
+            if payload["mode"] == .string("off") {
+                precondition(payload["generation"] == .string("one") && payload["maxTokens"] == nil)
+                result = #"{"task":{"id":"build","team":"dev"}}"#
+            } else {
+                precondition(payload["generation"] == .string("two") && payload["goal"] == .string("Ship"))
+                precondition(payload["maxTokens"] == .number(5000000000))
+                result = #"{"task":{"id":"build","team":"dev","status":"in_progress","persist":{"mode":"follow_up","state":"pending","generation":"three","goal":"Ship","maxTokens":5000000000}}}"#
+            }
         case "sync":
             result = #"""
                 {"next_batch":"1","rooms":{"join":{"!demo":{"state":{"events":[
@@ -81,6 +94,29 @@ private final class Stub: URLProtocol {
         let task = board.recent.first { $0.trackedTask != nil }!
         precondition(task.managesTask && task.trackedTask?.persist?.state == "tracking")
         try await service.perform(.persist(task, "off", ""), on: board, transaction: "disable")
+        let index = try JSONDecoder().decode(TaskIndex.self, from: Data(#"""
+        {"tasks":[
+            {"task_id":"build","team_id":"dev","title":"Build","task_kind":"main","status":"paused",
+             "persist":{"mode":"follow_up","state":"budget_reached","generation":"two","goal":"Ship","maxTokens":3000000000,"tokensUsed":3000000001}},
+            {"task_id":"time","title":"Time","task_kind":"main","status":"in_progress",
+             "persist":{"mode":"follow_up","state":"tracking","generation":"time","deadline":"2000-01-01T00:00:00Z"}},
+            {"task_id":"usage","title":"Usage","task_kind":"main","status":"in_progress",
+             "persist":{"mode":"follow_up","state":"usage_unavailable","generation":"usage"}}
+        ]}
+        """#.utf8))
+        let updated = Board.assemble(MatrixState(), user: session.userID, profile: try JSONDecoder().decode(
+            Profile.self, from: Data(#"{"name":"me","permissionLevel":1}"#.utf8)),
+            managers: [], workers: [], teams: [], tasks: index.tasks!)
+        let paused = updated.recent[0]
+        precondition(paused.route.name == "已暂停" && paused.trackedTask?.persist?.paused == true)
+        precondition(updated.recent[1].route.name == "已暂停" && updated.recent[1].trackedTask?.persist?.needsDeadline == true)
+        precondition(updated.recent[2].trackedTask?.persist?.paused == false)
+        try await service.perform(.persist(paused, "follow_up", "", maxTokens: 5000000000),
+                                  on: updated, transaction: "resume")
+        do {
+            try await service.perform(.persist(task, "off", ""), on: updated, transaction: "wrong-generation")
+            fatalError("stale disable accepted")
+        } catch WatchError.stale {}
         let route = board.destinations[0]
         let a = board.pending[0]
         try await service.perform(.decide(a, true), on: board, transaction: "approve")
@@ -139,6 +175,6 @@ private final class Stub: URLProtocol {
             precondition(Approval(message: message, roomID: route.id)?.watchAllowed == false)
         }
         precondition(Stub.sends == 7)
-        print("PASS: board, task review, 7 message contracts, 4 stale actions, 3 risk and expiry cases")
+        print("PASS: board, task review, pause and resume, 7 message contracts, 5 stale actions, 3 risk and expiry cases")
     }
 }

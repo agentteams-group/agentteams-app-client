@@ -12,7 +12,7 @@ enum WatchError: LocalizedError {
 }
 
 enum Intent {
-    case persist(Card, String, String)
+    case persist(Card, String, String, deadline: Date? = nil, maxTokens: Int64? = nil)
     case send(Destination, String, Card?)
     case decide(Card, Bool)
     case answer(Card, [String: Set<String>], [String: String])
@@ -111,9 +111,10 @@ extension Board {
         }
         for task in tasks.prefix(40) {
             guard let status = task.status, let title = task.title, task.task_kind != "execution",
-                [.completed, .blocked, .active, .review].contains(TaskStage(status: status)) || ["assigned","planned"].contains(status)
+                [.completed, .blocked, .active, .review, .paused].contains(TaskStage(status: status)) || ["assigned","planned"].contains(status)
             else { continue }
-            let route = Destination(id: task.team_id ?? "", name: TaskStage.label(status), agent: "")
+            let phase = TaskPersist.taskStatus(status, watch: task.persist)
+            let route = Destination(id: task.team_id ?? "", name: TaskStage.label(phase), agent: "")
             board.cards.append(
                 Card(kind: .task, route: route, event: (task.project_id ?? "") + "/" + task.task_id, title: title,
                      trackedTask: task.task_kind == "main" && (["planned","assigned","in_progress","submitted"].contains(status) || task.persist != nil) ? task : nil,
@@ -158,10 +159,11 @@ struct WatchService {
                 mention: mention ? route.agent : nil, extra: extra)
         }
         switch intent {
-        case .persist(let card, let mode, let target):
+        case .persist(let card, let mode, let target, let deadline, let maxTokens):
             guard fresh.recent.contains(card), card.managesTask, let record = card.trackedTask,
                   let task = TaskRecord.merge([record], workflow: []).first else { throw WatchError.stale }
-            _ = try await api.setPersist(session, task: task, mode: mode, goal: target)
+            _ = try await api.setPersist(session, task: task, mode: mode, goal: target,
+                                         current: record.persist, deadline: deadline, maxTokens: maxTokens)
         case .send(let route, let text, let parent):
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw WatchError.blank }
             if let parent {

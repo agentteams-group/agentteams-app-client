@@ -58,7 +58,7 @@ struct TaskProgress {
         let priority: Int
         switch TaskStage(status:status) {
         case .completed: completed += 1; return
-        case .blocked: priority = 0
+        case .blocked,.paused: priority = 0
         case .review: priority = 2
         case .active: priority = status == "revision" ? 1 : status == "assigned" ? 4 : 3
         case .pending: priority = 5

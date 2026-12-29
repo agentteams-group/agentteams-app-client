@@ -3,11 +3,43 @@ import Foundation
 public struct TaskPersist: Decodable, Sendable, Equatable {
     public let mode, state, generation: String
     public let goal, checkedAt, startedAt: String?
+    public let deadline: String?
+    public let maxTokens, tokensUsed: Int64?
+    public var deadlineDate: Date? {
+        guard let deadline else { return nil }
+        return (try? Date(deadline,strategy:.iso8601)) ??
+            (try? Date(deadline,strategy:.iso8601.time(includingFractionalSeconds:true)))
+    }
+    public var needsDeadline: Bool { state == "expired" || (deadlineDate.map { $0 <= Date() } ?? false) }
+    public var needsBudget: Bool {
+        if state == "budget_reached" { return true }
+        guard let maxTokens, let tokensUsed else { return false }
+        return tokensUsed >= maxTokens
+    }
+    public var paused: Bool { state == "budget_reached" || needsDeadline }
+    public static func taskStatus(_ status: String, watch: TaskPersist?) -> String {
+        guard !["completed","cancelled","revision","blocked","failed","error"].contains(status) else { return status }
+        return watch?.paused == true ? "paused" : status
+    }
+
+    package static func decode(_ value: JSONValue?) -> TaskPersist? {
+        guard let value else { return nil }
+        return try? JSONDecoder().decode(Self.self,from:JSONEncoder().encode(value))
+    }
+    public var limitsSummary: String {
+        var parts: [String] = []
+        if let deadlineDate { parts.append("截止 \(deadlineDate.formatted(date:.abbreviated,time:.shortened))") }
+        if let maxTokens { parts.append("Token 用量 \(tokensUsed.map(String.init) ?? "待上报") / \(maxTokens)") }
+        return parts.joined(separator:" · ")
+    }
     public struct Details: Decodable, Sendable, Equatable {
         public let done, total: Int?
     }
     public let details: Details?
     public var progress: String {
+        if state == "budget_reached" { return "已暂停 · Token 预算已用完" }
+        if paused { return "已暂停 · 已到截止时间" }
+        if state == "usage_unavailable" { return "用量暂不可用，等待重新核对" }
         if state == "pending" { return "等待巡检" }
         if state == "unavailable" { return "暂时不可用" }
         if let done = details?.done, let total = details?.total, total > 0, done >= 0, done <= total {
@@ -17,11 +49,92 @@ public struct TaskPersist: Decodable, Sendable, Equatable {
     }
 }
 
+package struct PersistDraft {
+    package var limitTime = false
+    package var deadline = Date().addingTimeInterval(3600)
+    package var budget = ""
+    package init() {}
+    package func selectedDeadline(_ current: TaskPersist?) -> Date? {
+        limitTime || current?.needsDeadline == true ? deadline : nil
+    }
+    package func tokens() throws -> Int64? {
+        let raw = budget.trimmingCharacters(in:.whitespacesAndNewlines)
+        if raw.isEmpty { return nil }
+        guard let value = Int64(raw), value > 0 else { throw PersistError.budget }
+        return value
+    }
+}
+
+private enum PersistError: LocalizedError {
+    case deadline, budget, used, generation
+    var errorDescription: String? {
+        switch self {
+        case .deadline: "请选择未来的截止时间。"
+        case .budget: "Token 总预算应为 1 至 9007199254740991 之间的整数。"
+        case .used: "新的 Token 总预算必须大于已上报用量。"
+        case .generation: "持续模式已变化，请刷新后重试。"
+        }
+    }
+}
+
+extension TaskPersist {
+    package static func requestBody(mode: String, goal: String, current: TaskPersist?,
+                                    deadline: Date?, maxTokens: Int64?) throws -> [String:JSONValue] {
+        var body: [String:JSONValue] = ["mode":.string(mode),"goal":.string("")]
+        if let current {
+            guard !current.generation.isEmpty else { throw PersistError.generation }
+            body["generation"] = .string(current.generation)
+        }
+        if mode == "off" { return body }
+        guard mode == "follow_up" else { throw APIError.invalidResponse }
+        body["goal"] = .string(current?.goal ?? goal)
+        if let deadline {
+            guard deadline.timeIntervalSinceNow >= 1 else { throw PersistError.deadline }
+            body["deadline"] = .string(deadline.ISO8601Format())
+        } else if current?.needsDeadline == true {
+            throw PersistError.deadline
+        }
+        if let maxTokens {
+            guard maxTokens > 0, maxTokens <= 9_007_199_254_740_991 else { throw PersistError.budget }
+            body["maxTokens"] = .number(Double(maxTokens))
+        }
+        if let current, current.needsBudget {
+            guard let maxTokens, maxTokens > (current.tokensUsed ?? current.maxTokens ?? 0) else {
+                throw PersistError.used
+            }
+        }
+        if let budget = maxTokens ?? current?.maxTokens, let used = current?.tokensUsed, budget <= used {
+            throw PersistError.used
+        }
+        return body
+    }
+}
+
 public enum TaskWorkbench: String, CaseIterable, Sendable {
     case development, ppt, video, music
 
     public static func selected(_ tags: [String]) -> [Self] {
         allCases.filter { tags.contains($0.rawValue) }
+    }
+
+    public static func discover(hints: [String], filenames: [String] = []) -> [Self] {
+        let extensions = Set(filenames.map { ($0 as NSString).pathExtension.lowercased() })
+        func matches(_ pattern: String) -> Bool {
+            hints.contains { $0.range(of:pattern,options:[.regularExpression,.caseInsensitive]) != nil }
+        }
+        return allCases.filter {
+            switch $0 {
+            case .development:
+                return !extensions.isDisjoint(with:["diff","patch","swift","kt","go","rs","js","tsx","ts","java","py"]) ||
+                    matches(#"研发|开发|编程|代码|重构|单元测试|前端|后端|修复.{0,10}(问题|缺陷|故障|报错|崩溃)|\b(bugfix|bug|coding|refactor|implement|github|git|repository|pull request|fix (?:a |the )?(?:crash|regression))\b|\.(tsx?|jsx?|go|py|rs|java|vue|kt|swift)\b"#)
+            case .ppt:
+                return !extensions.isDisjoint(with:["ppt","pptx"]) || matches(#"ppt|演示文稿|演示稿|幻灯片|powerpoint|\bslides?\b"#)
+            case .video:
+                return !extensions.isDisjoint(with:["mp4","mov","m4v","webm"]) || matches(#"短剧|分镜|审片|视频(?:生成|剪辑|制作|创作|审阅|合成|任务|返工|工作台|$)|(?:制作|创作|生成|剪辑|合成|交付).{0,14}视频|\b(storyboard|video (editing|production|generation))\b"#)
+            case .music:
+                return !extensions.isDisjoint(with:["mp3","wav","flac","m4a","ogg","aac"]) || matches(#"音乐制作|写歌|改歌|配乐|编曲|作曲|(?:创作|生成|制作|改编|写).{0,10}(歌曲|音乐|首歌)|\b(music production|(write|compose|produce|make) (a |an )?(song|soundtrack|score|music))\b"#)
+            }
+        }
     }
 
     public var title: String {
@@ -242,13 +355,19 @@ extension APIClient {
         return items.filter { $0.kind != "input" }.map { $0.file(task:id,team:task.teamID) }
     }
 
-    package func setPersist(_ s: AccountSession, task: BoardTask, mode: String, goal: String) async throws -> TaskSnapshot.Detail {
+    package func setPersist(_ s: AccountSession, task: BoardTask, mode: String, goal: String,
+                            current: TaskPersist? = nil, deadline: Date? = nil, maxTokens: Int64? = nil) async throws -> TaskSnapshot.Detail {
         let team = task.teamID ?? ""
+        let body = try TaskPersist.requestBody(mode:mode,goal:goal,current:current,deadline:deadline,maxTokens:maxTokens)
         let result = try await request(TaskSnapshot.self, server: s.controller,
             path: ["api","v1","tasks",task.taskID,"persist"], token: s.accessToken, method: "POST",
-            query: team.isEmpty ? [:] : ["team":team], body: ["mode":.string(mode),"goal":.string(goal)])
+            query: team.isEmpty ? [:] : ["team":team], body:body)
         guard result.task.matches(task), (result.task.persist?.mode ?? "off") == mode,
-              (goal.isEmpty || result.task.persist?.goal == goal) else { throw APIError.invalidResponse }
+              result.task.status != "paused", result.task.persist?.paused != true,
+              body["goal"] == .string("") || result.task.persist?.goal == body["goal"]?.string,
+              mode == "off" || maxTokens == nil || result.task.persist?.maxTokens == maxTokens,
+              mode == "off" || deadline == nil || result.task.persist?.deadlineDate?.ISO8601Format() == deadline?.ISO8601Format()
+        else { throw APIError.invalidResponse }
         return result.task
     }
 

@@ -103,7 +103,7 @@ fun List<Assistant>.healthNotices(user: String): List<ModelHealthNotice> {
 
 enum class TaskStage(val label: String) {
     PENDING("待办"), ASSIGNED("已派发"), ACTIVE("进行中"), REVIEW("待验收"), REVISION("需修订"),
-    COMPLETED("已完成"), BLOCKED("阻塞"), FAILED("失败"), CANCELLED("已取消"), UNKNOWN("未知状态");
+    COMPLETED("已完成"), BLOCKED("阻塞"), PAUSED("已暂停"), FAILED("失败"), CANCELLED("已取消"), UNKNOWN("未知状态");
     companion object {
         fun from(status: String): TaskStage = when (status) {
             "pending", "planned", "planning", "prepared", "waiting" -> PENDING
@@ -113,6 +113,7 @@ enum class TaskStage(val label: String) {
             "revision" -> REVISION
             "completed", "success", "done" -> COMPLETED
             "blocked" -> BLOCKED
+            "paused" -> PAUSED
             "failed", "error" -> FAILED
             "cancelled", "canceled" -> CANCELLED
             else -> UNKNOWN
@@ -127,11 +128,12 @@ data class BoardTask(
     val parentTaskId: String? = null, val dependencies: List<String> = emptyList(), val kind: String? = null,
     val created: String = "", val runId: String = "", val mainTaskId: String? = null, val revisionOf: String? = null,
     val workflowRooms: Set<String> = emptySet(), val finished: String? = null,
+    val persist: PersistWatch? = null,
 ) {
     fun fromRoom(room: String) = sourceRoomId == room || room in workflowRooms
     val stage: TaskStage get() = TaskStage.from(status)
     val scope: Map<String, String> get() = if (teamId.isEmpty()) emptyMap() else mapOf("team" to teamId)
-    val canCancel: Boolean get() = stage in setOf(TaskStage.PENDING, TaskStage.ASSIGNED, TaskStage.ACTIVE, TaskStage.REVIEW) &&
+    val canCancel: Boolean get() = stage in setOf(TaskStage.PENDING, TaskStage.ASSIGNED, TaskStage.ACTIVE, TaskStage.REVIEW, TaskStage.PAUSED) &&
         (kind == "main" || projectId.isNotEmpty())
     val traceTaskId: String get() = mainTaskId ?: parentTaskId ?: taskId
 }

@@ -8,8 +8,11 @@ public struct TaskIndex: Decodable, Sendable {
 public struct TaskRecord: Decodable, Sendable, Equatable {
     public let task_id: String
     public var persist: TaskPersist? = nil
+    public var workbenches: [String]? = nil
     public let parent_task_id, main_task_id, task_kind: String?
-    public let title, status, assigned_to: String?
+    public let title: String?
+    public package(set) var status: String?
+    public let assigned_to: String?
     public let team_id, project_id, room_id, source_room_id: String?
     public let depends_on: [String]?
     package let created_at: JSONValue?
@@ -41,7 +44,7 @@ public struct TaskRecord: Decodable, Sendable, Equatable {
             let room = collaborationRoom(task.room_id, source:task.source_room_id)
             result.append(BoardTask(id: key, taskID: task.task_id, projectID: project, teamID: task.team_id,
                                     title: task.title ?? task.task_id, projectTitle: project.isEmpty ? task.team_id ?? "" : project,
-                                    status: task.status ?? "", assignee: task.assigned_to ?? "未分配",
+                                    status: TaskPersist.taskStatus(task.status ?? "",watch:task.persist), assignee: task.assigned_to ?? "未分配",
                                     roomID: room, summary: nil))
         }
         return result

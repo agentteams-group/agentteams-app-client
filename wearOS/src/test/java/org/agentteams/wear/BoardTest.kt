@@ -42,6 +42,39 @@ class BoardTest {
         assertFalse(card(3).mayManage)
     }
 
+    @Test fun pausedTaskResumesWithOriginalGoalAndGeneration() = runBlocking {
+        val watch = PersistWatch("follow_up", "budget_reached", "old", "Ship",
+            tokensUsed = 3000000001, maxTokens = 3000000000)
+        val task = TaskList.Record("build", "Build", "paused", team_id = "dev", task_kind = "main", persist = watch)
+        val board = assemble(MatrixState(), user, Profile("Alice", 1), emptyList(), emptyList(), emptyList(),
+            emptySet(), listOf(task, task.copy(task_id = "time", status = "in_progress",
+                persist = watch.copy(state = "tracking", deadline = "2000-01-01T00:00:00Z")),
+                task.copy(task_id = "usage", status = "in_progress",
+                persist = watch.copy(state = "usage_unavailable", tokensUsed = null))))
+        val paused = board.recent.first()
+        assertTrue(paused.alert && paused.mayManage && paused.task!!.persist!!.canResume)
+        assertEquals("已暂停", board.recent[1].label)
+        assertEquals("已到截止时间", board.recent[1].task?.persist?.reason)
+        assertFalse(board.recent.last().task!!.persist!!.canResume)
+        MockWebServer().use { server ->
+            server.start()
+            val url = server.url("/").toString()
+            val account = AccountSession(url, url, "fixture", user)
+            val client = ApiClient()
+            server.enqueue(MockResponse().setBody("""{"task":{"id":"build","team":"dev","status":"in_progress",
+                "persist":{"mode":"follow_up","state":"pending","generation":"next","goal":"Ship","maxTokens":5000000000}}}"""))
+            client.perform(account, board, Action.Persist(paused, "follow_up", watch.goal, maxTokens = 5000000000), "tx")
+            val payload = json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+            assertEquals(JsonPrimitive("old"), payload["generation"])
+            assertEquals(JsonPrimitive("Ship"), payload["goal"])
+            assertEquals(JsonPrimitive(5000000000), payload["maxTokens"])
+            assertFailsWith<IllegalStateException> {
+                client.perform(account, Board(), Action.Persist(paused, "off"), "stale")
+            }
+            assertEquals(1, server.requestCount)
+        }
+    }
+
     @Test fun roomAndRoleBoundaries() {
         val room = state.rooms.getValue("!room")
         val board = load()

@@ -31,7 +31,7 @@ struct WorkItemRecord: Identifiable {
     var root: String { raw.text("main_task_id").isEmpty ? (parent.isEmpty ? key : parent) : raw.text("main_task_id") }
     var room: String { Self.roomID(raw.text("room_id")) }
     var owner: String { raw.text("assigned_to") }
-    var status: String { raw.text("status") }
+    var status: String { TaskPersist.taskStatus(raw.text("status"),watch:TaskPersist.decode(raw["persist"])) }
     var dependencies: [String] { raw["depends_on"]?.strings ?? [] }
     var stage: String {
         switch status {

@@ -86,7 +86,7 @@ struct ConversationStagePicker: View {
     var body: some View {
         Picker("任务状态",selection:$filter) {
             Text("全部 \(count)").tag(TaskStage?.none)
-            ForEach([TaskStage.active,.review,.completed],id:\.self) { state in
+            ForEach([TaskStage.active,.paused,.review,.completed],id:\.self) { state in
                 Text(state.rawValue).tag(Optional(state))
             }
         }.pickerStyle(.segmented)

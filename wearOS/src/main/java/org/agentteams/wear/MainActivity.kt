@@ -41,6 +41,8 @@ import androidx.compose.ui.unit.*
 import androidx.lifecycle.*
 import kotlinx.coroutines.*
 import org.agentteams.mobile.core.QuestionRequest
+import org.agentteams.mobile.core.PersistLimits
+import java.time.Instant
 
 private val Green = Color(0xFF1BC67B)
 private val Muted = Color(0xFFB0B3BA)
@@ -276,6 +278,8 @@ class MainActivity : ComponentActivity() {
     confirm?.let { action ->
         val allow = action is Action.Decision && action.allow
         val question = when {
+            action is Action.Persist -> if (item.task?.status != "blocked" && item.task?.persist?.paused == true)
+                "关闭巡检并恢复任务？将解除时间和预算限制。" else "关闭巡检并解除时间和预算限制？"
             action is Action.Control -> "确认停止执行？"
             !allow -> "确认拒绝？"
             review -> "确认批准交付？"
@@ -332,25 +336,40 @@ class MainActivity : ComponentActivity() {
         }
         item.task != null -> {
             val watch = item.task.persist
+            val paused = item.task.status != "blocked" && watch?.paused == true
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (watch != null) {
-                    val angle = if (item.task.status == "blocked" || watch.state == "unavailable") 0f else
+                    val angle = if (item.task.status == "blocked" || watch.paused || watch.state.endsWith("unavailable")) 0f else
                         rememberInfiniteTransition(label = "persist").animateFloat(
                             0f, 360f, infiniteRepeatable(tween(5000, easing = LinearEasing)), label = "rotation"
                         ).value
                     Icon(Icons.Outlined.Refresh, null, Modifier.size(16.dp).rotate(angle), tint = Color.White)
                     Spacer(Modifier.width(6.dp))
                 }
-                Text("持续模式 · " + (if (item.task.status == "blocked") "已暂停" else watch?.label ?: "已关闭"))
+                Text("持续模式 · " + (if (item.task.status == "blocked") "任务受阻" else watch?.label ?: "已关闭"))
             }
             if (watch != null) {
+                if (paused) watch.reason?.let { Text(it) }
+                else if (watch.state == "usage_unavailable") Text("等待用量上报后再巡检。")
                 if (watch.goal.isNotEmpty()) Text(watch.goal)
-                if (item.mayManage) Tile(Icons.Outlined.Close, "关闭巡检") { s.submit(Action.Persist(item, "off")) }
-            } else if (item.mayManage) {
-                var url by remember(item) { mutableStateOf("") }
-                Field("目标与验收条件", url) { url = it }
-                Tile(Icons.Outlined.Refresh, "开启巡检") {
-                    s.submit(Action.Persist(item, "follow_up", url.trim()))
+                if (watch.limitSummary.isNotEmpty()) Text(watch.limitSummary)
+                if (paused) {
+                    Text("已完成的工作会保留。进行中的步骤仍可提交，恢复后再派发新步骤。")
+                    if (!item.mayManage) Text("请联系管理员调整限制后恢复。")
+                }
+            }
+            if (item.mayManage) {
+                if (watch != null && watch.generation.isBlank()) {
+                    Text("缺少巡检版本，请刷新后重试。")
+                } else {
+                    var editing by remember(item) { mutableStateOf(false) }
+                    if (watch != null && !watch.paused && item.task.status != "blocked" && !watch.state.endsWith("unavailable")) {
+                        Tile(Icons.Outlined.Refresh, if (editing) "收起" else "调整限制") { editing = !editing }
+                    }
+                    if (watch == null || paused || editing) Limits(s, item)
+                    if (watch != null) Tile(Icons.Outlined.Close, if (paused) "关闭并恢复" else "关闭巡检", color = Red) {
+                        confirm = Action.Persist(item, "off")
+                    }
                 }
             }
         }
@@ -362,6 +381,34 @@ class MainActivity : ComponentActivity() {
             Line(if (expanded) "收起详情" else "提交详情", Green, true)
         }
         if (expanded) Line(approval.parameters, small = true)
+    }
+}
+
+@Composable private fun Limits(s: WatchState, item: Item) {
+    val watch = item.task?.persist
+    var goal by remember(item) { mutableStateOf("") }
+    var hours by remember(item) { mutableStateOf("") }
+    var budget by remember(item) { mutableStateOf("") }
+    val needsTime = watch?.expired == true
+    val needsBudget = watch?.needsBudget == true
+    if (watch == null) Field("目标与验收条件", goal) { goal = it }
+    else Text("时长从现在起算。留空沿用原限制。")
+    Field(if (needsTime) "从现在起延长几小时" else "时长（小时，选填）", hours) { hours = it }
+    Field(if (needsBudget) "提高 Token 总预算" else "Token 总预算（选填）", budget) { budget = it }
+    val duration = hours.trim().toIntOrNull()?.takeIf { it > 0 }
+    val deadline = duration?.let { Instant.now().plusSeconds(it * 3600L).toString() }
+        ?.takeUnless { it.startsWith("+") }
+    val tokens = budget.trim().toLongOrNull()
+    val error = when {
+        hours.isNotBlank() && deadline == null -> "请输入有效的正整数小时数。"
+        budget.isNotBlank() && tokens == null -> "请输入整数 Token 总预算。"
+        else -> PersistLimits.validate(watch, deadline, tokens)
+    }
+    if (error != null) Text(error)
+    val title = if (watch == null) "开启巡检" else if (watch.paused) "调整并恢复" else "保存限制"
+    val changed = watch == null || deadline != null || tokens != null
+    Tile(Icons.Outlined.Refresh, title, enabled = !s.busy && error == null && changed) {
+        s.submit(Action.Persist(item, "follow_up", watch?.goal ?: goal.trim(), deadline, tokens))
     }
 }
 
