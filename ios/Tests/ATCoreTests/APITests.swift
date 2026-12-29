@@ -147,11 +147,15 @@ struct APITests {
         _ = try await api.saveToPersonal(s,human:"alice",directory:.task,name:"报告.pdf",data:Data([1,2]),
                                          mime:"application/pdf",verifyReceipt:true)
     }
+    // Swift Testing creates a fresh suite instance per test. Online and offline
+    // clients in the same test share originals without racing UI cache clears.
+    private let mediaCache = ChatMediaCache(directory: URL.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+
     private func client(_ handler: @escaping (URLRequest) throws -> (Int, String)) -> APIClient {
         StubProtocol.handler = handler
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [StubProtocol.self]
-        return APIClient(transport: URLSession(configuration: config))
+        return APIClient(transport: URLSession(configuration: config), mediaCache: mediaCache)
     }
     private func session() throws -> AccountSession {
         AccountSession(matrix: try ServerAddress("https://matrix.example.com"),
@@ -653,7 +657,7 @@ struct APITests {
         let offline = client { _ in Issue.record("Unexpected second download"); return (503,"offline") }
         let reopened = try await offline.localFile(s,file:chat)
         #expect(try Data(contentsOf:reopened.url) == Data("payload".utf8))
-        await ChatMediaCache.shared.clear(s.id)
+        try await mediaCache.clearAll()
         #expect(Set(paths).count == 4)
         #expect(paths.allSatisfy { !FileManager.default.fileExists(atPath:$0.path) })
     }
@@ -674,7 +678,7 @@ struct APITests {
         let original = try await api.localFile(s,file:file)
         #expect(original.size == 8)
         #expect(attempts == 3)
-        await ChatMediaCache.shared.clear(s.id)
+        try await mediaCache.clearAll()
     }
 
     @Test func fullFileDownloadRejectsPartialAndEmptyHTTPResponsesBeforeRetry() async throws {

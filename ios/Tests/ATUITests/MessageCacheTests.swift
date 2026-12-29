@@ -180,10 +180,11 @@ struct MessageCacheTests {
     @MainActor @Test func leavingTheRoomTrimsHistoryAndClearKeepsLoginAndDrafts() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:folder) }
-        let cache = MessageCache(directory:folder)
+        let cache = MessageCache(directory:folder.appendingPathComponent("messages"))
+        let media = ChatMediaCache(directory:folder.appendingPathComponent("media"))
         let address = try ServerAddress("https://test.invalid")
         let account = AccountSession(matrix:address,controller:address,accessToken:"local",userID:"@a:s")
-        let store = AppStore(session:account,api:APIClient(),messageCache:cache)
+        let store = AppStore(session:account,api:APIClient(mediaCache:media),messageCache:cache)
         var room = ChatRoom(id:"!a:s")
         room.previousBatch = "page"
         room.prepend((1...2001).reversed().map(event),end:nil,from:"page")
@@ -200,5 +201,29 @@ struct MessageCacheTests {
         #expect(store.session?.id == account.id)
         #expect(store.drafts[room.id + "|"]?.text == "未发送")
         #expect(await cache.read(account:account.id,joined:[room.id]).isEmpty)
+    }
+
+    @MainActor @Test func clearingOneStorePreservesAnotherStoresOfflineOriginal() async throws {
+        let folder = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:folder) }
+        let address = try ServerAddress("https://test.invalid")
+        let account = AccountSession(matrix:address,controller:address,accessToken:"test",userID:"@a:s")
+        let first = ChatMediaCache(directory:folder.appendingPathComponent("first"))
+        let other = ChatMediaCache(directory:folder.appendingPathComponent("other"))
+        let uri = "mxc://test.invalid/file"
+        let bytes = Data("original".utf8)
+        for cache in [first, other] {
+            _ = try await cache.original(account,mxc:uri,name:"file") {
+                try FileDownload(previewing:bytes,name:"file")
+            }
+        }
+        let store = AppStore(session:account,api:APIClient(mediaCache:first))
+        try await store.clearMessageCache()
+        let offline: @Sendable () async throws -> FileDownload = { throw URLError(.notConnectedToInternet) }
+        await #expect(throws:URLError.self) {
+            try await first.original(account,mxc:uri,name:"file",load:offline)
+        }
+        let reopened = try await other.original(account,mxc:uri,name:"file",load:offline)
+        #expect(try Data(contentsOf:reopened.url) == bytes)
     }
 }
