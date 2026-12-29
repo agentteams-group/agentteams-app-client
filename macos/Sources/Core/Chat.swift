@@ -282,7 +282,7 @@ struct Attachment {
     }
     func upload(_ s: AccountSession,transport:URLSession,progress:Progress) async throws -> String {
         let url = s.matrix.url(["_matrix","media","v3","upload"],query:["filename":name])
-        let response = try await Dashboard.fetch(url,token:s.accessToken,method:"POST",body:bytes,type:type,
+        let response = try await CoreTransport.fetch(url,token:s.accessToken,method:"POST",body:bytes,type:type,
                                                  progress:progress,transport:transport).0
         let uri = try JSONDecoder().decode(Object.self,from:response).text("content_uri")
         guard Portrait.media(uri) != nil else { throw APIError.invalidResponse }

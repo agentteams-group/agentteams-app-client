@@ -4,7 +4,6 @@ import ATCore
 
 struct LoginSession: Codable {
     let account: AccountSession
-    let cookie: String?
 }
 
 private class NoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
@@ -34,7 +33,7 @@ private final class PreviewRead: NoRedirect, URLSessionDataDelegate, @unchecked 
     init(limit:Int) { self.limit = limit; super.init() }
 
     func read(_ request:URLRequest) async throws -> Data {
-        let session = URLSession(configuration:Dashboard.transport.configuration,delegate:self,delegateQueue:nil)
+        let session = URLSession(configuration:CoreTransport.transport.configuration,delegate:self,delegateQueue:nil)
         defer { session.invalidateAndCancel() }
         try Task.checkCancellation()
         session.dataTask(with:request).resume()
@@ -69,7 +68,7 @@ private final class PreviewRead: NoRedirect, URLSessionDataDelegate, @unchecked 
     }
 }
 
-enum Dashboard {
+enum CoreTransport {
     static func preview(_ request:URLRequest,limit:Int) async throws -> Data {
         try await PreviewRead(limit:limit).read(request)
     }
@@ -82,15 +81,15 @@ enum Dashboard {
         return URLSession(configuration:config,delegate:NoRedirect(),delegateQueue:nil)
     }()
 
-    static func fetch(_ url: URL, token: String? = nil, cookie: String? = nil, method: String = "GET",
+    static func fetch(_ url: URL, token: String? = nil, method: String = "GET",
                       body: Data? = nil, type: String = "application/json",progress:Progress? = nil,
-                      timeout:TimeInterval? = nil,transport:URLSession = Dashboard.transport) async throws -> (Data,HTTPURLResponse) {
+                      timeout:TimeInterval? = nil,transport:URLSession = CoreTransport.transport) async throws -> (Data,HTTPURLResponse) {
         var request = URLRequest(url:url)
         if let timeout { request.timeoutInterval = timeout }
         request.httpMethod = method
         if body != nil { request.setValue(type,forHTTPHeaderField:"Content-Type") }
         if let token { request.setValue("Bearer \(token)",forHTTPHeaderField:"Authorization") }
-        if let cookie { request.setValue(cookie,forHTTPHeaderField:"Cookie") }
+        request.httpShouldHandleCookies = false
         let (data,response): (Data, URLResponse)
         if let progress,let body {
             (data,response) = try await transport.upload(for:request,from:body,delegate:NoRedirect(progress:progress))
@@ -105,6 +104,14 @@ enum Dashboard {
         return (data,http)
     }
 
+    static func createFile(_ request: URLRequest,bytes: Data,progress: Progress) async throws {
+        let (_,response) = try await transport.upload(for:request,from:bytes,delegate:NoRedirect(progress:progress))
+        guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
+        guard http.statusCode == 204 else {
+            throw APIError.http(http.statusCode,HTTPURLResponse.localizedString(forStatusCode:http.statusCode))
+        }
+    }
+
     static func download(_ request: URLRequest) async throws -> URL {
         let (url,response) = try await transport.download(for:request)
         guard let http = response as? HTTPURLResponse,http.statusCode == 200 else {
@@ -116,33 +123,18 @@ enum Dashboard {
     }
 
     static func login(_ server: ServerAddress,user: String,password: String) async throws -> LoginSession {
-        let url = server.url(["dashboard","api","auth","login",""])
-        let body = try JSONEncoder().encode(["username":user,"password":password])
-        let (data,http) = try await fetch(url,method:"POST",body:body)
-        let result = try JSONDecoder().decode(Object.self,from:data)
-        guard let auth = result["matrix"]?.object, !auth.text("accessToken").isEmpty,
-              !auth.text("userId").isEmpty else { throw APIError.invalidResponse }
-        let cookies = HTTPCookie.cookies(withResponseHeaderFields:http.allHeaderFields as? [String:String] ?? [:],for:url)
-        let cookie = cookies.first { $0.name == "at_dash_sess" && (!$0.isSecure || url.scheme == "https") }
-        let account = AccountSession(matrix:server,controller:server,accessToken:auth.text("accessToken"),userID:auth.text("userId"))
-        return LoginSession(account:account,cookie:cookie.map { "\($0.name)=\($0.value)" })
+        let account = try await APIClient().macLogin(matrix:server,controller:server,user:user,password:password)
+        return LoginSession(account:account)
     }
 
     static func logout(_ signed: LoginSession) async {
-        if let cookie = signed.cookie {
-            _ = try? await fetch(signed.account.controller.url(["dashboard","api","auth","logout",""]),cookie:cookie,method:"POST")
-        }
         try? await APIClient().logout(signed.account)
     }
 
-    static func avatar(_ portrait: Portrait,session: AccountSession,cookie: String?) async throws -> Data {
+    static func avatar(_ portrait: Portrait,session: AccountSession) async throws -> Data {
         guard let kind = portrait.kind,!portrait.name.isEmpty,![".",".."].contains(portrait.name) else { throw APIError.invalidResponse }
-        if session.unifiedGateway {
-            let url = session.controller.url(["api","v1","avatars",kind,portrait.name])
-            return try await fetch(url,token:session.accessToken).0
-        }
-        let url = session.controller.url(["dashboard","api","agentteams","avatars",kind,portrait.name,""])
-        return try await fetch(url,token:cookie == nil ? session.accessToken : nil,cookie:cookie).0
+        let url = session.controller.url(["api","v1","avatars",kind,portrait.name])
+        return try await fetch(url,token:session.accessToken).0
     }
 }
 
@@ -229,19 +221,19 @@ struct Portrait: Hashable {
 
     func load(_ login: LoginSession) async -> PortraitImage? {
         let s = login.account
-        if let data = try? await Dashboard.avatar(self,session:s,cookie:login.cookie),let image = Self.thumbnail(data) {
+        if let data = try? await CoreTransport.avatar(self,session:s),let image = Self.thumbnail(data) {
             return image
         }
         var media = mxc
         if useOwnProfile {
-            let profile = try? await APIClient(transport:Dashboard.transport).matrixJSON(s,["profile",s.userID,"avatar_url"])
+            let profile = try? await APIClient(transport:CoreTransport.transport).matrixJSON(s,["profile",s.userID,"avatar_url"])
             media = profile?["avatar_url"]?.string
         }
         if let mxc = media,let parts = Self.media(mxc) {
             let url = s.matrix.url(["_matrix","client","v1","media","thumbnail"] + parts,
                                    query:["width":"96","height":"96","method":"crop"])
             do {
-                let (data,_) = try await Dashboard.fetch(url,token:s.accessToken)
+                let (data,_) = try await CoreTransport.fetch(url,token:s.accessToken)
                 if let image = Self.thumbnail(data) { return image }
             } catch APIError.http(404,_) {
                 // A homeserver may have the media but no thumbnail for this size.
@@ -250,8 +242,8 @@ struct Portrait: Hashable {
             } catch {}
         }
         guard kind != nil, !name.isEmpty else { return nil }
-        let url = s.controller.url((s.unifiedGateway ? ["api","v1","avatars","presets"] : ["dashboard","avatars"]) + [preset + ".png"])
-        guard let data = try? await Dashboard.fetch(url,token:s.unifiedGateway ? s.accessToken : nil).0 else { return nil }
+        let url = s.controller.url(["api","v1","avatars","presets"] + [preset + ".png"])
+        guard let data = try? await CoreTransport.fetch(url,token:s.accessToken).0 else { return nil }
         return Self.thumbnail(data)
     }
 }

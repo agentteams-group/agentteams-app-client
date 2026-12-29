@@ -35,7 +35,7 @@ extension APIClient {
             while let prefix = pending.popLast() {
                 guard !Task.isCancelled else { return [:] }
                 guard seen.insert(prefix).inserted,
-                      let children = try? await Dashboard.folder(login,team:team.text("name"),prefix:prefix,title:team.text("teamName")) else { continue }
+                      let children = try? await CoreTransport.folder(login,team:team.text("name"),prefix:prefix,title:team.text("teamName")) else { continue }
                 await inspect(children)
                 for child in children where child.directory {
                     let parts = child.path.split(separator:"/")

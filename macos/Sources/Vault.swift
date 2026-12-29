@@ -23,7 +23,7 @@ struct SessionVault {
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess, let data = result as? Data else { throw VaultError(status) }
         if let saved = try? JSONDecoder().decode(LoginSession.self,from:data) { return saved }
-        return LoginSession(account:try JSONDecoder().decode(AccountSession.self,from:data),cookie:nil)
+        return LoginSession(account:try JSONDecoder().decode(AccountSession.self,from:data))
     }
 
     func save(_ session: LoginSession) throws {

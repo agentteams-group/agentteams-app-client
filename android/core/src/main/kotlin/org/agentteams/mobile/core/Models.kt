@@ -47,7 +47,6 @@ class ServerAddress(raw: String) {
     val accessToken: String,
     val userId: String,
     val id: String = UUID.randomUUID().toString(),
-    val dashboard: DashboardSession? = null,
 )
 @Serializable data class LoginResponse(val access_token: String, val user_id: String)
 @Serializable data class Profile(val name: String, val permissionLevel: Int) {

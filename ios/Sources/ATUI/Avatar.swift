@@ -110,7 +110,7 @@ private struct MatrixPortrait: View {
 
     private var source: String? {
         if let mxc, mxc.hasPrefix("mxc://") { return mxc }
-        guard let id = store.session?.dashboardID, let name else { return nil }
+        guard let id = store.session?.id, let name else { return nil }
         return id.uuidString + (agent ? "/agent/" : "/human/") + name
     }
 
@@ -126,7 +126,7 @@ private struct MatrixPortrait: View {
                         if let mxc, mxc.hasPrefix("mxc://") {
                             data = try await store.api.download(session, mxc: mxc)
                         } else if let name {
-                            data = try await store.api.dashboardAvatar(session, name: name, agent: agent)
+                            data = try await store.api.accountAvatar(session, name: name, agent: agent)
                         } else { return }
                     } catch { return }
                     guard session.id == store.session?.id, !Task.isCancelled, source == key else { return }

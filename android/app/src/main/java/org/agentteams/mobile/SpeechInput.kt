@@ -210,8 +210,8 @@ internal fun hasDeviceRecognizer(context: android.content.Context) =
                     if (failure is CancellationException) throw failure
                     error(when {
                         status == null -> "录音失败，请检查麦克风后重试"
-                        cloud != null -> "百炼转写失败，未发送。请检查 Dashboard 登录、权限和语音配置。"
-                        failure is java.io.IOException -> "无法加载本地模型，请检查 Dashboard 连接后重试"
+                        cloud != null -> "百炼转写失败，未发送。请检查工作区登录、权限和语音配置。"
+                        failure is java.io.IOException -> "无法加载本地模型，请检查模型下载网络后重试"
                         else -> "本地转写失败，请重新录音"
                     })
                 } finally {

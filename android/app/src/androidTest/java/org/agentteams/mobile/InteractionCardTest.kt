@@ -76,7 +76,7 @@ class InteractionCardTest {
                 matrix = MatrixState(rooms = mapOf(room.id to room)))
             val key = requireNotNull(state.assistantAvatar(state.assistantRooms.single()))
             assertEquals(AvatarKey("agent", "default", "mxc://s/custom"), key)
-            val images = AccountImages(session, ApiClient()) {}
+            val images = AccountImages(session, ApiClient())
             var provider by mutableStateOf<AccountImages?>(null)
             compose.setContent {
                 AppTheme {
@@ -304,8 +304,8 @@ class InteractionCardTest {
         compose.onNodeWithText("查看路径").performClick()
         compose.onNodeWithText(ref.key).assertIsDisplayed()
         compose.onNodeWithText("预览").performClick()
-        compose.onNodeWithText("Dashboard 密码").assertIsDisplayed()
-        compose.onNodeWithText("返回会话").performClick()
+        compose.onNodeWithText("Dashboard 密码").assertDoesNotExist()
+        compose.onNodeWithText("返回").performClick()
         compose.onNodeWithText("改后").performClick()
         compose.onNodeWithText("编辑").performClick()
         restore.emulateSavedInstanceStateRestore()

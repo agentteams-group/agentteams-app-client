@@ -77,7 +77,7 @@ extension APIClient {
         guard !file.directory, !file.components.isEmpty, file.components.allSatisfy(TeamFile.valid) else {
             throw APIError.invalidAddress
         }
-        let request = try dashboardURLRequest(session,route:["agentteams","collaboration-files"],
+        let request = try serviceURLRequest(session,route:["collaboration-files"],
                                               query:["team":file.team,"key":file.key])
         return try await downloadFile(request,name:file.name)
     }

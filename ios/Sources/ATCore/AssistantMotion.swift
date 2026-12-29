@@ -27,17 +27,9 @@ public enum AssistantMotion: Equatable, Sendable {
 }
 
 extension APIClient {
-    public func assistantPoses(_ session: AccountSession, name: String, cookie: String? = nil) async throws -> Data {
+    public func assistantPoses(_ session: AccountSession, name: String) async throws -> Data {
         guard TeamFile.valid(name) else { throw APIError.invalidAddress }
-        let path = session.unifiedGateway ? ["api","v1","avatars","agent",name] : ["dashboard","api","agentteams","avatars","agent",name,""]
-        let url = session.controller.url(path, query:["motion":"poses-v2"])
-        var request = URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData)
-        request.httpShouldHandleCookies = false
-        if !session.unifiedGateway, let cookie = cookie ?? session.dashboard?.cookie {
-            request.setValue(cookie,forHTTPHeaderField:"Cookie")
-        } else if session.controller == session.matrix {
-            request.setValue("Bearer " + session.accessToken,forHTTPHeaderField:"Authorization")
-        } else { throw APIError.invalidResponse }
+        let request = try serviceURLRequest(session,route:["avatars","agent",name],query:["motion":"poses-v2"])
         let (data,response) = try await transport.data(for:request)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200,
               http.value(forHTTPHeaderField:"x-agentteams-avatar-motion") == "poses-v2",

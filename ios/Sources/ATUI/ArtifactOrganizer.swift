@@ -30,7 +30,7 @@ struct ArtifactOrganizer<Navigation: View>: View {
     private struct Lookup: Equatable {
         let files: [WorkspaceFile]
         let teams: [Team]
-        let dashboard: UUID?
+        let sessionScope: UUID?
         let refresh: Int
     }
 
@@ -115,7 +115,7 @@ struct ArtifactOrganizer<Navigation: View>: View {
             }
         }
         .task(id:refresh) { await load() }
-        .task(id:Lookup(files:files,teams:store.teams,dashboard:session.dashboardID,refresh:refresh)) {
+        .task(id:Lookup(files:files,teams:store.teams,sessionScope:session.id,refresh:refresh)) {
             locations = [:]
             guard !files.isEmpty else { return }
             let matches = try? await store.api.artifactLocations(session,files:files,owner:owner,teams:store.teams)

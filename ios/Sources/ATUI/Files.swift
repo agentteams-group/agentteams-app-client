@@ -29,13 +29,12 @@ import WebKit
 @MainActor final class ArtifactCoverCache<Value> {
     private struct Key: Hashable {
         let account: UUID
-        let dashboard: UUID?
         let file: WorkspaceFile
     }
     private var entries: [Key: CoverSlot<Value>] = [:]
     private var order: [Key] = []
-    func slot(_ file: WorkspaceFile, account: UUID, dashboard: UUID?) -> CoverSlot<Value> {
-        let key = Key(account:account,dashboard:dashboard,file:file)
+    func slot(_ file: WorkspaceFile, account: UUID) -> CoverSlot<Value> {
+        let key = Key(account:account,file:file)
         order.removeAll { $0 == key }
         order.append(key)
         if let entry = entries[key] { return entry }
@@ -107,7 +106,7 @@ struct FileThumbnail: View {
             guard file.hasThumbnail, let session = store.session, let size = file.size, size > 0,
                   size <= (file.name.lowercased().hasSuffix(".pptx") ? 32 : 16) * 1024 * 1024 else { return }
             if case .workspace(let item) = file, case .artifact = item.source {
-                slot = store.artifactCovers.slot(item,account:session.id,dashboard:session.dashboardID)
+                slot = store.artifactCovers.slot(item,account:session.id)
             }
             let entry = slot
             let request = UUID()
@@ -205,7 +204,7 @@ struct FileRow: View {
                 }
                 #if os(iOS)
                 if file.hasThumbnail {
-                    FileThumbnail(store:store,file:file).id(file).id(store.session?.dashboardID).id(store.session?.id)
+                    FileThumbnail(store:store,file:file).id(file).id(store.session?.id)
                 } else {
                     extensionBadge(ext,tone:tone)
                 }
@@ -292,11 +291,11 @@ enum PreviewLimit {
 }
 
 enum FilePreviewIssue: Equatable {
-    case denied, dashboard, retry(String)
+    case denied, expiredSession, retry(String)
 
     init(_ error: Error, team: Bool) {
         switch error {
-        case APIError.http(401,_) where team: self = .dashboard
+        case APIError.http(401,_) where team: self = .expiredSession
         case APIError.http(403,_): self = .denied
         case APIError.http(404,_): self = .retry("文件不存在或当前账号不可见。")
         case APIError.http(200..<300,_): self = .retry("文件下载不完整，请重新下载。")
@@ -441,14 +440,10 @@ struct FilePreview: View {
             DeniedPreview().padding(.horizontal,14).detailBar("文件预览")
         } else {
             FilePreviewPage(store:store,file:file,origin:origin,target:target,onGalleryDownload:onGalleryDownload)
-                .id(file).id(accessID)
+                .id(file).id(store.session?.id)
         }
     }
 
-    private var accessID: UUID? {
-        if case .team = file { return store.session?.dashboardID }
-        return store.session?.id
-    }
 }
 
 private struct FilePreviewPage: View {
@@ -467,7 +462,7 @@ private struct FilePreviewPage: View {
     @State private var saving = false
     @State private var confirmTeam: Team?
     @State private var saved: BrowserFile?
-    @State private var linkDashboard = false
+    @State private var sessionExpired = false
     private var writable: [Team] { store.teams.filter { $0.includes(human: store.profile?.name ?? "") } }
     private var ext: String { (file.name as NSString).pathExtension.lowercased() }
 
@@ -524,7 +519,7 @@ private struct FilePreviewPage: View {
                         DisclosureGroup("存储文件名") { Text(file.name).textSelection(.enabled) }.font(.meta)
                     }
                 }
-                if linkDashboard { DashboardConnection(store:store,expired:true) }
+                if sessionExpired { Text("登录已过期，请重新登录工作区。") }
                 if file.isVideo {
                     #if os(iOS)
                     ChatVideoAttachment(store:store,file:file,sourceTask:target?.task(in:store.tasks),autoPlay:true)
@@ -533,8 +528,8 @@ private struct FilePreviewPage: View {
                     switch failure {
                     case .denied:
                         DeniedPreview()
-                    case .dashboard:
-                        DashboardConnection(store:store,expired:true)
+                    case .expiredSession:
+                        Text("登录已过期，请重新登录工作区。")
                     case .retry(let message):
                         ErrorBanner(text:message)
                         Button("重试") { retry += 1 }.buttonStyle(ActionStyle(primary:false))
@@ -611,10 +606,10 @@ private struct FilePreviewPage: View {
         .onChange(of:wideSlides) { _, _ in showingActions = false }
         #endif
         .task(id: retry) { if !file.isVideo && download == nil { await load() } }
-        .onChange(of:store.session?.dashboardID) { _, id in
+        .onChange(of:store.session?.id) { _, id in
             guard id != nil else { return }
-            if linkDashboard {
-                linkDashboard = false
+            if sessionExpired {
+                sessionExpired = false
                 state = "已重新验证，请再次选择要保存的团队。"
             }
         }
@@ -669,7 +664,7 @@ private struct FilePreviewPage: View {
             }
         } catch {
             if team != nil, case APIError.http(401, _) = error {
-                linkDashboard = true
+                sessionExpired = true
                 state = "账号验证失败，请重新登录后再保存。"
             } else { state = error.localizedDescription }
         }

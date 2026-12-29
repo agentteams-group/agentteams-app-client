@@ -492,7 +492,6 @@ public final class APIClient: @unchecked Sendable {
     }
 
     public func logout(_ s: AccountSession) async throws {
-        await logoutDashboard(s)
         _ = try await matrix([String: JSONValue].self, s, ["logout"], method: "POST", body: [:])
     }
 }

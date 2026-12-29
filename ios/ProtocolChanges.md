@@ -1,5 +1,14 @@
 # iOS 使用的共享协议
 
+## 原生客户端独立接入
+
+iOS、macOS、Android 使用 Matrix 登录，在 Controller 前缀下携带同一 Bearer 令牌。旧版钥匙串里的 Dashboard 字段在解码时忽略。下文关于二次登录和 Cookie 的记录只适用于旧版本。
+
+- 头像和动态帧使用 `/api/v1/avatars`。
+- 团队文件使用 `/api/v1/collaboration-files`。通过 team 和 prefix 列目录，通过 team 和 key 下载，保存副本时提交 multipart 文件。
+- 付费语音使用 `/api/v1/speech`。服务端需要单独配置百炼密钥，本地语音不受影响。
+- 先升级 Controller。未实现新接口的服务端会返回错误，客户端不会向 Web 重试或要求额外密码。
+
 ## 第一阶段
 
 ATCore 只使用 Foundation。保留旧的公开方法、模型和项目工作流。新增字段按可选解码或给默认值，未修改服务器协议。

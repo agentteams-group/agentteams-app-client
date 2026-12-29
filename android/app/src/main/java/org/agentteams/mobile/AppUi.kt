@@ -109,9 +109,9 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                             (id in revokedRooms).also { if (it) holder.removeState(key) }
                         }
                     }
-                    val images = remember(state.session, state.storageExpired) {
+                    val images = remember(state.session) {
                         val session = requireNotNull(state.session)
-                        model.images(if (state.storageExpired) session.copy(dashboard = null) else session)
+                        model.images(session)
                     }
                     val speech = remember(state.session?.id) { NavigationSpeech() }
                     CompositionLocalProvider(LocalImages provides images, LocalNavigationSpeech provides speech) {
@@ -585,8 +585,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
     var editing by remember { mutableStateOf(false) }
     var updated by remember { mutableStateOf(false) }
     val session = state.session ?: return
-    val connected = session.unifiedAvatarGateway || (session.dashboard != null && !state.storageExpired)
-    if (editing && connected) {
+    if (editing) {
         AvatarEditor(state, model) { editing = false; updated = it }
         return
     }
@@ -606,23 +605,20 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                 })
             }
             Text("开启后长按会话麦克风，录音逐段上传至百炼并按量计费。离开会话时暂停。",style = MaterialTheme.typography.bodySmall)
-            Row(Modifier.fillMaxWidth().clickable(enabled = connected && state.profile != null) { editing = true },
+            Row(Modifier.fillMaxWidth().clickable(enabled = state.profile != null) { editing = true },
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Avatar("我", account = state.avatarKey(state.session?.userId))
                 Column(Modifier.weight(1f)) {
                     Text(state.profile?.name ?: "同步中")
                     Text(state.session?.userId.orEmpty(), style = MaterialTheme.typography.bodySmall)
                 }
-                Text(if (!connected) "连接后可更换头像" else if (updated) "头像已更新" else "更换头像")
+                Text(if (updated) "头像已更新" else "更换头像")
             }
             TextButton(onClick = { model.refresh(); close() }, enabled = !state.loading) { Text("刷新数据") }
             Text("Matrix", style = MaterialTheme.typography.labelLarge)
             Text(state.session?.matrix.orEmpty())
             Text("Controller", style = MaterialTheme.typography.labelLarge)
             Text(state.session?.controller.orEmpty())
-            if (state.session?.dashboard == null || state.storageExpired) {
-                Column { StorageConnection(state, model::loginStorage) }
-            } else Text("Dashboard 已连接 · 团队文件", style = MaterialTheme.typography.bodySmall)
             Text("登录凭据由 Android Keystore 加密保护，密码不会保存。", style = MaterialTheme.typography.bodySmall)
             OutlinedButton(onClick = model::clearMessageCache, enabled = !state.busy) { Text("清除消息缓存") }
             OutlinedButton(onClick = { confirm = true }, enabled = !state.busy) { Text("退出登录") }

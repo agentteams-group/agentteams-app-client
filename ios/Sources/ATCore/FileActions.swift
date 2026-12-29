@@ -25,7 +25,7 @@ package struct FileArea: Sendable {
 }
 
 extension APIClient {
-    // Read shared files through the existing permission-filtered Dashboard route.
+    // Read shared files through the existing permission-filtered Controller route.
     package func fileRequest(_ session: AccountSession, area: FileArea, path: [String],
                              method: String = "GET", data: Data? = nil, digest: String? = nil) async throws -> Data {
         guard !path.isEmpty, path.allSatisfy(TeamFile.valid), TeamFile.valid(area.owner),
@@ -34,7 +34,7 @@ extension APIClient {
         if let team = area.team {
             guard TeamFile.valid(team.name) else { throw APIError.invalidAddress }
             if method == "GET" {
-                return try await dashboardRequest(session,route:["agentteams","collaboration-files"],
+                return try await serviceRequest(session,route:["collaboration-files"],
                     query:["team":team.name,"key":path.joined(separator:"/")]).0
             }
             root = ["teams",team.name,"shared-files"]

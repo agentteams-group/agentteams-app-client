@@ -152,7 +152,7 @@ struct ChatVideoAttachment: View {
             guard loadAttempt != nil, let session = store.session else { return }
             var slot: CoverSlot<UIImage>?
             if case .workspace(let item) = file, case .matrix = item.source {
-                slot = store.artifactCovers.slot(item,account:session.id,dashboard:session.dashboardID)
+                slot = store.artifactCovers.slot(item,account:session.id)
                 posterSlot = slot
                 if slot?.image != nil {
                     if !requested { return }

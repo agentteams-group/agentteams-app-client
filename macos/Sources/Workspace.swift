@@ -353,7 +353,7 @@ struct QueuedDraft: Identifiable {
     var error: String?
     var loading = false
     var search = ""
-    init(restore:Bool = true,api:APIClient = APIClient(),mediaTransport:URLSession = Dashboard.transport) {
+    init(restore:Bool = true,api:APIClient = APIClient(),mediaTransport:URLSession = CoreTransport.transport) {
         self.api = api
         self.mediaTransport = mediaTransport
         messageImages.totalCostLimit = 24 * 1024 * 1024
@@ -501,48 +501,15 @@ struct QueuedDraft: Identifiable {
             }
             try Task.checkCancellation()
             let user = user.trimmingCharacters(in:.whitespacesAndNewlines)
-            let result: LoginSession
-            if server == controller,
-               let probe = try? await api.request(Object.self,server:server,path:["dashboard","api","auth","session",""]),
-               probe["authenticated"] == .bool(false) {
-                result = try await Dashboard.login(server,user:user,password:password)
-            } else {
-                let account = try await api.macLogin(matrix:server,controller:controller,user:user,password:password)
-                result = LoginSession(account:account,cookie:nil)
-            }
+            let account = try await api.macLogin(matrix:server,controller:controller,user:user,password:password)
+            let result = LoginSession(account:account)
             do {
-                if result.cookie != nil { _ = try await api.me(result.account) }
                 if !temporary { try vault.save(result) }
-            } catch { await Dashboard.logout(result); throw error }
+            } catch { await CoreTransport.logout(result); throw error }
             if expiredLocation?.matches(result.account) == false { expiredLocation = nil }
             signed = result
             error = nil
         } catch { self.error = error.localizedDescription }
-    }
-
-    // A saved Matrix login can outlive Dashboard's server-side session.
-    func reconnectDashboard(for id:UUID,password:String) async throws {
-        guard let old = signed,old.account.id == id,let name = profile?.name,
-              old.account.matrix == old.account.controller else { throw APIError.invalidResponse }
-        let fresh = try await Dashboard.login(old.account.controller,user:name,password:password)
-        do {
-            guard fresh.cookie != nil,fresh.account.userID == old.account.userID else { throw APIError.invalidResponse }
-            let me = try await api.me(fresh.account)
-            try Task.checkCancellation()
-            guard session?.id == id else { throw CancellationError() }
-            if !temporary { try vault.save(fresh) }
-            profile = me
-            cancelCacheWrites()
-            messageCache.removeAccount(old.account.id)
-            Task { await ChatMediaCache.shared.clear(old.account.id) }
-            cacheLoaded = false
-            signed = fresh
-            avatarLibrary = nil
-        } catch {
-            await Dashboard.logout(fresh)
-            throw error
-        }
-        await Dashboard.logout(old)
     }
 
     func logout(expired: Bool = false) async {
@@ -588,7 +555,7 @@ struct QueuedDraft: Identifiable {
         queues = [:]; stopping = [:]
         resourceError = nil; syncError = nil; search = ""; section = .home
         if expired { error = "登录已失效，请重新登录。" }
-        await Dashboard.logout(previous)
+        await CoreTransport.logout(previous)
     }
 
     func rebuild(_ id: String) {

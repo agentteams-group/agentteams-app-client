@@ -224,7 +224,7 @@ final class SpeechInput {
             draft.receive(id:id,text:text,final:true)
         } catch {
             guard id == draft.id, !Task.isCancelled else { return }
-            draft.fail("百炼转写失败，未发送。请检查 Dashboard 登录、权限和语音配置。")
+            draft.fail("百炼转写失败，未发送。请检查 工作区登录、权限和语音配置。")
         }
         self.recording = nil
     }

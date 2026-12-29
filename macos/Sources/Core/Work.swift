@@ -149,7 +149,7 @@ struct WorkFile: Identifiable {
     func copyTarget(owner:String,team:String,prefix:String) throws -> WorkFile {
         let safe = displayName.replacingOccurrences(of:"[<>:\"/\\\\|?*\\x00-\\x1f\\x7f]",with:"_",options:.regularExpression)
         guard Self.safePath(safe)?.count == 1,!owner.isEmpty else { throw APIError.invalidResponse }
-        // Collaboration-file copies receive their unique name from Dashboard.
+        // Collaboration-file copies receive their unique name from Controller.
         let filename = team.isEmpty || copyDirectory.isEmpty ? prefix + "-" + safe : safe
         return WorkFile(source:team.isEmpty ? .personal(owner) : .team(team),path:copyDirectory + filename,size:size)
     }
@@ -173,7 +173,6 @@ struct WorkFile: Identifiable {
     func request(_ login: LoginSession) throws -> URLRequest {
         let s = login.account
         let url: URL
-        var cookie: String?
         guard !directory else { throw APIError.invalidResponse }
         switch source {
         case .task(let task,let entry):
@@ -190,15 +189,14 @@ struct WorkFile: Identifiable {
             url = s.controller.url(["api","v1","humans",owner,"files"] + parts)
         case .team(let team):
             guard Self.safePath(path) != nil,Self.safePath(team)?.count == 1 else { throw APIError.invalidResponse }
-            url = s.controller.url(Dashboard.sharedFiles,query:["team":team,"key":path])
-            cookie = login.cookie
+            url = s.controller.url(CoreTransport.sharedFiles,query:["team":team,"key":path])
         case .media(let raw):
             guard let parts = Portrait.media(raw) else { throw APIError.invalidResponse }
             url = s.matrix.url(["_matrix","client","v1","media","download"] + parts)
         }
         var request = URLRequest(url:url)
-        if let cookie { request.setValue(cookie,forHTTPHeaderField:"Cookie") }
-        else { request.setValue("Bearer " + s.accessToken,forHTTPHeaderField:"Authorization") }
+        request.httpShouldHandleCookies = false
+        request.setValue("Bearer " + s.accessToken,forHTTPHeaderField:"Authorization")
         return request
     }
 
@@ -207,9 +205,9 @@ struct WorkFile: Identifiable {
         let req = try request(login)
         return try await ChatMediaCache.shared.original(login.account,mxc:raw,name:"original",limit:limit) {
             if let limit {
-                return try await FileDownload(previewing:Dashboard.preview(req,limit:limit),name:"original")
+                return try await FileDownload(previewing:CoreTransport.preview(req,limit:limit),name:"original")
             }
-            let temp = try await Dashboard.download(req)
+            let temp = try await CoreTransport.download(req)
             defer { try? FileManager.default.removeItem(at:temp) }
             return try FileDownload(temporary:temp,name:"original")
         }
@@ -220,8 +218,8 @@ struct WorkFile: Identifiable {
             let file = try await originalMedia(login,limit:limit)
             return try withExtendedLifetime(file) { try Data(contentsOf:file.url,options:.mappedIfSafe) }
         }
-        if let limit { return try await Dashboard.preview(request(login),limit:limit) }
-        let location = try await Dashboard.download(request(login))
+        if let limit { return try await CoreTransport.preview(request(login),limit:limit) }
+        let location = try await CoreTransport.download(request(login))
         defer { try? FileManager.default.removeItem(at:location) }
         try Task.checkCancellation()
         return try Data(contentsOf:location,options:.mappedIfSafe)
@@ -256,8 +254,8 @@ extension APIClient {
     }
 }
 
-extension Dashboard {
-    static let sharedFiles = ["dashboard","api","agentteams","collaboration-files",""]
+extension CoreTransport {
+    static let sharedFiles = ["api","v1","collaboration-files"]
 
     static func folder(_ login:LoginSession,team:String,prefix:String,title:String = "") async throws -> [WorkFile] {
         let root = title.isEmpty ? team : title
@@ -266,7 +264,7 @@ extension Dashboard {
         else { throw APIError.invalidResponse }
         let s = login.account
         let url = s.controller.url(sharedFiles,query:["team":team,"prefix":prefix])
-        let data = try await fetch(url,token:login.cookie == nil ? s.accessToken : nil,cookie:login.cookie).0
+        let data = try await fetch(url,token:s.accessToken).0
         let doc = try JSONDecoder().decode(Object.self,from:data)
         guard doc.text("root") == "teams/\(root)/shared/",case .array = doc["objects"] else { throw APIError.invalidResponse }
         return doc.rows("objects").compactMap { entry in
@@ -282,23 +280,41 @@ extension Dashboard {
 }
 
 extension WorkFile {
+    // Root copies are administrator-only and use the existing create-only API.
+    func rootCopyRequest(_ login: LoginSession) throws -> URLRequest {
+        guard case .team(let team) = source, Self.safePath(team)?.count == 1,
+              Self.safePath(path)?.count == 1 else { throw APIError.invalidAddress }
+        let s = login.account
+        var request = URLRequest(url:s.controller.url(["api","v1","teams",team,"shared-files",path]))
+        request.httpMethod = "PUT"
+        request.httpShouldHandleCookies = false
+        request.setValue("Bearer " + s.accessToken,forHTTPHeaderField:"Authorization")
+        request.setValue("*",forHTTPHeaderField:"If-None-Match")
+        request.setValue("application/octet-stream",forHTTPHeaderField:"Content-Type")
+        return request
+    }
+
     func uploadCopy(_ bytes:Data,login:LoginSession,progress:Progress) async throws -> WorkFile {
         let s = login.account
         let response:Data
         switch source {
         case .personal:
             guard let url = try request(login).url else { throw APIError.invalidResponse }
-            response = try await Dashboard.fetch(url,token:s.accessToken,method:"PUT",body:bytes,
+            response = try await CoreTransport.fetch(url,token:s.accessToken,method:"PUT",body:bytes,
                                                  type:"application/octet-stream",progress:progress).0
         case .team(let team):
             guard Self.safePath(team)?.count == 1,Self.safePath(path) != nil else { throw APIError.invalidResponse }
-            let url = s.controller.url(Dashboard.sharedFiles,query:["team":team,"prefix":parentDirectory])
+            if parentDirectory.isEmpty {
+                try await CoreTransport.createFile(rootCopyRequest(login),bytes:bytes,progress:progress)
+                return WorkFile(source:source,path:path,size:bytes.count)
+            }
+            let url = s.controller.url(CoreTransport.sharedFiles,query:["team":team,"prefix":parentDirectory])
             let boundary = UUID().uuidString
             var body = Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(name)\"\r\nContent-Type: application/octet-stream\r\n\r\n".utf8)
             body.append(bytes)
             body.append(Data("\r\n--\(boundary)--\r\n".utf8))
             progress.totalUnitCount = Int64(body.count)
-            response = try await Dashboard.fetch(url,token:login.cookie == nil ? s.accessToken : nil,cookie:login.cookie,
+            response = try await CoreTransport.fetch(url,token:s.accessToken,
                 method:"POST",body:body,type:"multipart/form-data; boundary=" + boundary,progress:progress).0
         default: throw APIError.invalidResponse
         }

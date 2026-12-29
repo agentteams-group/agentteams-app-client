@@ -272,7 +272,7 @@ private final class MediaService: URLProtocol {
     let store = Workspace(restore:false,api:APIClient(transport:transport),mediaTransport:transport)
     let server = try ServerAddress("https://example.invalid/dev")
     let s = AccountSession(matrix:server,controller:server,accessToken:"temporary",userID:"@me:s")
-    store.signed = LoginSession(account:s,cookie:nil)
+    store.signed = LoginSession(account:s)
     let id = "!r:s"
     store.matrix.rooms[id] = ChatRoom(id:id)
     store.drafts[id] = Draft(file:attachment,text:"配文",thread:"$thread")
@@ -329,7 +329,7 @@ private final class MediaService: URLProtocol {
         precondition(image == nil)
     }
     precondition(MediaService.thumbnails == 3)
-    store.signed = LoginSession(account:AccountSession(matrix:server,controller:server,accessToken:"temporary",userID:"@other:s"),cookie:nil)
+    store.signed = LoginSession(account:AccountSession(matrix:server,controller:server,accessToken:"temporary",userID:"@other:s"))
     _ = await store.thumbnail(photo)
     precondition(MediaService.thumbnails == 4)
     print("PASS · inline Matrix image, multiline caption, session cache isolation, forbidden and malformed thumbnails")

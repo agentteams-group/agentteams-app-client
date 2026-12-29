@@ -626,7 +626,7 @@ struct Timeline: View {
         return VStack(spacing:2) {
             TimelineView(.animation(minimumInterval:1/24,paused:still)) { clock in
                 let phase = still ? 0 : clock.date.timeIntervalSinceReferenceDate * .pi / 0.945
-                AssistantMotionView(api:store.api,session:store.session,cookie:store.signed?.cookie,name:agentName,motion:mode,workingUntil:until,size:32) {
+                AssistantMotionView(api:store.api,session:store.session,name:agentName,motion:mode,workingUntil:until,size:32) {
                     Avatar(store:store,name:title,pictures:store.pictures(room),size:32,playFrames:!still)
                 }.id([room.id,agentName,store.session?.id.uuidString])
                     .rotation3DEffect(.degrees(13 * sin(phase)),axis:(x:0,y:1,z:0))

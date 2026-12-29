@@ -83,7 +83,7 @@ enum BrowserFile: Hashable, Identifiable {
         case .team(let entry):
             guard entry.isVisible(in:store.teams) else { return nil }
             result = try await store.api.localFile(session,file:entry)
-            guard entry.isVisible(in:store.teams), store.session?.dashboardID == session.dashboardID else { return nil }
+            guard entry.isVisible(in:store.teams) else { return nil }
         }
         guard !Task.isCancelled, store.session?.id == session.id else { return nil }
         return result
@@ -114,16 +114,13 @@ struct FileBrowser: View {
             if !selection.isEmpty && selection != agentScope && team == nil {
                 scopes
                 Text("当前团队不可访问，请切换文件区。")
-            } else if team != nil && store.session?.dashboardID == nil {
-                scopes
-                DashboardConnection(store:store)
             } else {
                 let scope = selection
                 FileListing(store:store, agent:scope == agentScope, team:team, scopes:scopes, pick:pick, folder:Binding(get:{
                     (pick == nil ? store.fileFolders : pickerFolders)[scope] ?? []
                 }, set:{
                     if pick == nil { store.fileFolders[scope] = $0 } else { pickerFolders[scope] = $0 }
-                }),voiceSearch:voiceSearch).id([scope, team?.title ?? "", store.session?.dashboardID?.uuidString ?? ""])
+                }),voiceSearch:voiceSearch).id([scope, team?.title ?? "", store.session?.id.uuidString ?? ""])
             }
         }.frame(maxHeight:.infinity,alignment:.topLeading).padding(.horizontal,14).font(.copy)
     }
@@ -318,7 +315,7 @@ private struct FileListing: View {
                 }
             }
             if loading { ProgressView("读取中…") }
-            if expired { DashboardConnection(store:store,expired:true) }
+            if expired { Text("登录已过期，请重新登录工作区。") }
             else if let failure {
                 ErrorBanner(text:failure)
                 Button("重试") { Task { await load() } }.buttonStyle(ActionStyle(primary:false))
@@ -380,7 +377,7 @@ private struct FileListing: View {
                 #if os(iOS)
                 if grid {
                     VStack(alignment:.leading,spacing:5) {
-                        FileThumbnail(store:store,file:file,grid:true).id(file).id(store.session?.dashboardID)
+                        FileThumbnail(store:store,file:file,grid:true).id(file).id(store.session?.id)
                         Text(file.displayName).font(.copy).lineLimit(2).truncationMode(.middle)
                         if let size = file.size {
                             Text(ByteCountFormatter.string(fromByteCount:size,countStyle:.file)).font(.meta).foregroundStyle(Color.muted)

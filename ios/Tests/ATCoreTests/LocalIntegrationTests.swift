@@ -130,7 +130,7 @@ func localMatrixEditsAndReceipts() async throws {
         try await api.redact(session, room: room, event: reply, transactionID: UUID().uuidString)
         try await waitFor { $0.timeline.isEmpty }
         if env["AT_IOS_SELF_REF"] == "1" {
-            let linked = try await api.connectDashboard(session, password:#require(env["AT_IOS_PASSWORD"]))
+            let linked = session
             do {
                 let teams = try await api.teams(linked).teams ?? []
                 var reference: TeamFile?
@@ -151,10 +151,8 @@ func localMatrixEditsAndReceipts() async throws {
                 try await api.redact(session,room:room,event:id,transactionID:UUID().uuidString)
                 try await waitFor { $0.timeline.isEmpty }
             } catch {
-                await api.logoutDashboard(linked)
                 throw error
             }
-            await api.logoutDashboard(linked)
         }
         try await leave()
         try await api.logout(session)
@@ -180,8 +178,8 @@ func localDashboardFilesAndAvatars() async throws {
         let image = try await library.image(preset.id)
         #expect(!image.isEmpty)
         let profile = try await api.me(session)
-        let human = try await api.dashboardAvatar(session, name:profile.name, agent:false)
-        let agent = try await api.dashboardAvatar(session, name:"default", agent:true)
+        let human = try await api.accountAvatar(session, name:profile.name, agent:false)
+        let agent = try await api.accountAvatar(session, name:"default", agent:true)
         #expect(!human.isEmpty && !agent.isEmpty)
         let teams = try await api.teams(session).teams ?? []
         try #require(!teams.isEmpty)
@@ -688,11 +686,10 @@ func localTeamFileReply() async throws {
     let address = try ServerAddress("http://127.0.0.1:18080")
     let password = try #require(env["AT_IOS_PASSWORD"])
     let api = APIClient()
-    var session = try await api.login(matrix:address,controller:address,username:#require(env["AT_IOS_USER"]),password:password)
+    let session = try await api.login(matrix:address,controller:address,username:#require(env["AT_IOS_USER"]),password:password)
     func hash(_ data: Data) -> String { SHA256.hash(data:data).map { String(format:"%02x",$0) }.joined() }
     func digest(_ fields: String...) -> String { hash(Data(fields.sorted().joined(separator:"\n").utf8)) }
     do {
-        session = try await api.connectDashboard(session,password:password)
         let teams = try await api.teams(session).teams ?? []
         let id = try #require(teams.first { $0.name == team }?.teamRoomID)
         var matrix = MatrixState()
@@ -732,11 +729,9 @@ func localTeamFileReply() async throws {
         print("F50 attachment",bytes.count,fingerprint)
         print("F50 reply",digest(answer.id,answer.sender,answer.body))
     } catch {
-        await api.logoutDashboard(session)
         try? await api.logout(session)
         throw error
     }
-    await api.logoutDashboard(session)
     try await api.logout(session)
 }
 

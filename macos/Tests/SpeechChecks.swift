@@ -10,9 +10,9 @@ private final class SpeechStub: URLProtocol {
     override class func canonicalRequest(for request:URLRequest) -> URLRequest { request }
     override func startLoading() {
         let url = request.url!
-        precondition(url.path == "/dev/dashboard/api/agentteams/speech")
-        precondition(request.value(forHTTPHeaderField:"Cookie") == "at_dash_sess=test")
-        precondition(request.value(forHTTPHeaderField:"Authorization") == nil)
+        precondition(url.path == "/dev/api/v1/speech")
+        precondition(request.value(forHTTPHeaderField:"Cookie") == nil)
+        precondition(request.value(forHTTPHeaderField:"Authorization") == "Bearer unused")
         Self.calls.append(request.httpMethod!)
         if request.httpMethod == "POST" {
             precondition(url.query == "language=auto" && request.value(forHTTPHeaderField:"Content-Type") == "audio/wav")
@@ -25,27 +25,27 @@ private final class SpeechStub: URLProtocol {
     override func stopLoading() {}
 }
 
-@MainActor func checkDashboardSpeech() async throws {
+@MainActor func checkCoreSpeech() async throws {
     let config = URLSessionConfiguration.ephemeral
     config.protocolClasses = [SpeechStub.self]
     let transport = URLSession(configuration:config)
     defer { transport.invalidateAndCancel() }
     let server = try ServerAddress("https://example.invalid/dev")
     let account = AccountSession(matrix:server,controller:server,accessToken:"unused",userID:"@me:s")
-    let signed = LoginSession(account:account,cookie:"at_dash_sess=test")
-    let observer = DashboardSpeech(signed:signed,level:3,transport:transport)
+    let signed = LoginSession(account:account)
+    let observer = CoreSpeech(signed:signed,level:3,transport:transport)
     let denied = await observer.access()
     precondition(denied == .denied && SpeechStub.calls.isEmpty)
-    let cloud = DashboardSpeech(signed:signed,level:2,transport:transport)
+    let cloud = CoreSpeech(signed:signed,level:2,transport:transport)
     let voice = VoiceInput()
     await voice.start(cloud:cloud,language:.auto)
-    precondition(voice.session.phase == .failed(DashboardSpeech.Access.unconfigured.hint))
+    precondition(voice.session.phase == .failed(CoreSpeech.Access.unconfigured.hint))
     voice.cancel()
     precondition(voice.session.phase == .idle && !voice.session.holdsSend)
     SpeechStub.available = true
     let enabled = await cloud.access()
     precondition(enabled == .available && SpeechStub.calls == ["GET","GET"])
-    print("PASS · Dashboard speech gates, operator access and no upload on selection")
+    print("PASS · Controller speech gates, operator access and no upload on selection")
 
     let format = AVAudioFormat(standardFormatWithSampleRate:48000,channels:2)!
     let input = AVAudioPCMBuffer(pcmFormat:format,frameCapacity:4800)!
@@ -71,27 +71,24 @@ private final class SpeechStub: URLProtocol {
     precondition(SpeechStub.calls.count == 7)
     SpeechStub.status = 401
     let expired = await cloud.access()
-    precondition(expired.hint.contains("Dashboard"),"401 must prompt for Dashboard sign-in, not a connectivity failure")
-    precondition(DashboardSpeech.failure(APIError.http(401,"")) == expired.hint)
-    print("PASS · expired Dashboard login is distinct from unavailable, unconfigured or denied")
+    precondition(expired.hint.contains("重新登录"),"401 must prompt for workspace sign-in, not a connectivity failure")
+    precondition(CoreSpeech.failure(APIError.http(401,"")) == expired.hint)
+    print("PASS · expired workspace login is distinct from unavailable, unconfigured or denied")
     print("PASS · authenticated speech POST, auto language, no retry on denied, silent, throttled or unavailable")
 }
 
 @MainActor func checkSpeechRecovery(server:ServerAddress,user:String,password:String) async throws {
     let store = Workspace(restore:false)
     let initial = try await store.api.macLogin(matrix:server,controller:server,user:user,password:password)
-    store.signed = LoginSession(account:initial,cookie:nil)
+    store.signed = LoginSession(account:initial)
     do {
         store.profile = try await store.api.me(initial)
         let room = "!draft:example.invalid"
         store.drafts[room] = Draft(text:"未发送",thread:"$topic")
-        let before = await DashboardSpeech(signed:store.signed!,level:store.profile?.permissionLevel).access()
-        guard before == .signIn else { throw APIError.invalidResponse }
-        try await store.reconnectDashboard(for:initial.id,password:password)
-        let after = await DashboardSpeech(signed:store.signed!,level:store.profile?.permissionLevel).access()
-        guard after == .available,store.session?.userID == initial.userID,store.signed?.cookie != nil,
+        let after = await CoreSpeech(signed:store.signed!,level:store.profile?.permissionLevel).access()
+        guard after == .available,store.session?.userID == initial.userID,
               store.drafts[room]?.text == "未发送",store.drafts[room]?.thread == "$topic" else { throw APIError.invalidResponse }
-        print("PASS · Matrix-only session → Dashboard sign-in → Bailian available, same user and draft, no audio sent")
+        print("PASS · Matrix session → Bailian available, same user and draft, no audio sent")
     } catch { await store.logout(); throw error }
     await store.logout()
     let address = server.base.absoluteString
@@ -99,7 +96,7 @@ private final class SpeechStub: URLProtocol {
     guard let signed = store.signed else { throw APIError.invalidResponse }
     do {
         let me = try await store.api.me(signed.account)
-        let access = await DashboardSpeech(signed:signed,level:me.permissionLevel).access()
+        let access = await CoreSpeech(signed:signed,level:me.permissionLevel).access()
         guard access == .available else { throw APIError.invalidResponse }
         print("PASS · fresh workspace login enables Bailian without a separate sign-in")
     } catch { await store.logout(); throw error }

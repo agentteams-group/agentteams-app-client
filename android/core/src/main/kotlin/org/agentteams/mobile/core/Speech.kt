@@ -25,13 +25,9 @@ internal fun speechWav(samples: ShortArray): ByteArray {
 }
 
 suspend fun ApiClient.transcribeSpeech(s: AccountSession, samples: ShortArray): String {
-    val unified = s.unifiedAvatarGateway
-    val cookie = if (unified) null else requireNotNull(s.dashboard).also {
-        require(it.controller == s.controller && it.userId == s.userId)
-    }.cookie
-    val result = transfer(ServerAddress(s.controller), listOf("dashboard","api","agentteams","speech",""),
-        s.accessToken.takeIf { unified }, "POST", mapOf("language" to "zh"),
-        speechWav(samples).toRequestBody("audio/wav".toMediaType()), cookie = cookie)
+    val result = transfer(ServerAddress(s.controller), listOf("api","v1","speech"),
+        s.accessToken, "POST", mapOf("language" to "zh"),
+        speechWav(samples).toRequestBody("audio/wav".toMediaType()))
     return requireNotNull(json.parseToJsonElement(result.bytes.decodeToString()).jsonObject.text("text")).trim()
 }
 
@@ -56,8 +52,14 @@ private fun File.sha256(): String {
     return digest.digest().joinToString("") { "%02x".format(it) }
 }
 
-suspend fun ApiClient.speechModel(s: AccountSession, dir: File, loading: (Int) -> Unit) = withContext(Dispatchers.IO) {
-    val root = listOf("dashboard", "speech", "ff41770", "models", "onnx-community", "whisper-tiny")
+// Public model downloads have a separate client with no workspace credentials or trust overrides.
+private val modelDownloads = okhttp3.OkHttpClient.Builder().followSslRedirects(false).build()
+
+suspend fun ApiClient.speechModel(dir: File, loading: (Int) -> Unit) =
+    downloadSpeechModel(ServerAddress("https://huggingface.co"), dir, loading)
+
+internal suspend fun ApiClient.downloadSpeechModel(source: ServerAddress, dir: File, loading: (Int) -> Unit) = withContext(Dispatchers.IO) {
+    val root = listOf("onnx-community", "whisper-tiny", "resolve", "ff41770")
     for ((i, item) in assets.entries.withIndex()) {
         val (name, hash) = item
         val file = dir.resolve(name.substringAfterLast('/'))
@@ -67,8 +69,8 @@ suspend fun ApiClient.speechModel(s: AccountSession, dir: File, loading: (Int) -
         val temp = File.createTempFile("speech", ".part", dir)
         try {
             temp.outputStream().use { output ->
-                transfer(ServerAddress(s.controller), root + name.split('/'), null, file = true, output = output,
-                    maxBytes = 32 * 1024 * 1024L)
+                transfer(source, root + name.split('/'), null, file = true, output = output,
+                    transport = modelDownloads, maxBytes = 32 * 1024 * 1024L)
             }
             if (temp.sha256() != hash) throw IOException("语音模型校验失败")
             if (!temp.renameTo(file)) throw IOException("无法缓存语音模型")

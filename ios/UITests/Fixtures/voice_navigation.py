@@ -96,10 +96,7 @@ class Fixture(BaseHTTPRequestHandler):
         if '/send/m.room.message/' in self.path and '!topic-' in unquote(self.path):
             return self.reply({'event_id':'$first'})
         unified = self.path == '/api/v1/avatars/human/qa' and self.unified_auth()
-        legacy = (self.path == '/dashboard/api/agentteams/avatars/human/qa/' and
-                  self.headers.get('Cookie') == 'at_dash_sess=qa' and
-                  self.headers.get('Authorization') == 'Bearer qa-fixture')
-        if (unified or legacy) and json.loads(body) == {'preset': 'local-example'}:
+        if unified and json.loads(body) == {'preset': 'local-example'}:
             Fixture.avatar = 'open-peeps-2'
             self.send_response(204)
             self.end_headers()
@@ -116,7 +113,7 @@ class Fixture(BaseHTTPRequestHandler):
 
     def do_GET(self):
         url = urlsplit(self.path)
-        if url.path == '/dashboard/api/agentteams/collaboration-files/':
+        if url.path == '/api/v1/collaboration-files':
             if not self.unified_auth():
                 return self.reply({}, 401)
             if parse_qs(url.query).get('team') != ['end-team']:
@@ -126,14 +123,12 @@ class Fixture(BaseHTTPRequestHandler):
             ]})
         if url.path.startswith('/api/v1/avatars/') and not self.unified_auth():
             return self.reply({}, 401)
-        if url.path in ('/api/v1/avatars/presets', '/dashboard/api/agentteams/avatars/presets/'):
-            if url.path.startswith('/dashboard/') and self.headers.get('Cookie') != 'at_dash_sess=qa':
-                return self.reply({}, 401)
+        if url.path == '/api/v1/avatars/presets':
             if url.query != 'kind=human':
                 return self.reply({}, 401)
             return self.reply({'series': [{'id': 'local', 'label': '测试系列'}],
                                'presets': [{'series': 'local', 'id': 'local-example', 'label': '示例头像'}]})
-        if url.path in ('/dashboard/avatars/local/local-example.png', '/dashboard/api/agentteams/avatars/human/qa/',
+        if url.path in (
                         '/api/v1/avatars/presets/local-example.png', '/api/v1/avatars/human/qa'):
             name = 'open-peeps-2' if url.path.endswith('.png') else Fixture.avatar
             data = (Path(__file__).resolve().parents[2] / 'Sources/ATUI/Avatars' / (name + '.png')).read_bytes()
@@ -322,12 +317,6 @@ class Fixture(BaseHTTPRequestHandler):
             item = Fixture.topics.setdefault(main,{}).setdefault(key,{'id':key,'roomId':'!topic-'+key+':test.local',
                 'title':value['message'][:18],'createdAt':time.time()*1000})
             return self.reply(item)
-        if url.path == '/dashboard/api/auth/login/':
-            self.send_response(200)
-            self.send_header('Set-Cookie', 'at_dash_sess=qa; Path=/')
-            self.end_headers()
-            return self.wfile.write(json.dumps({'success': True, 'mode': 'matrix', 'user': {'username':'qa'},
-                'matrix': {'userId': USER, 'accessToken': 'dashboard-fixture'}}).encode())
         if url.path.endswith('/login'):
             return self.reply({'access_token': 'qa-fixture', 'user_id': USER})
         if "/join/" in url.path:

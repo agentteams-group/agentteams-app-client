@@ -36,13 +36,13 @@ Windows 对应使用 `gradlew.bat`。Debug APK 自动采用本机调试签名，
 - Debug 和 Release 都支持 HTTP。登录页会提示 HTTP 未加密，建议仅在可信局域网内使用。其他网络请使用 HTTPS。HTTPS 默认使用系统证书校验。局域网 IP 使用 AgentTeams 本地根证书时，首次登录先核对 Dashboard「局域网连接」中的根证书指纹，再点「信任并登录」。扫码携带指纹时会自动比对，仍需首次确认。信任仅保存在本 App 内，换 IP 后同一根证书可复用，原地址换根须重新确认。
 - token 使用 Android Keystore AES-GCM 加密，密文放在 `noBackupFilesDir`；密码不保存到磁盘或实例状态。退出时删除密文和对应密钥。
 
-本地 main-dev 模拟器验证时，Matrix 和 Controller 均填 `http://10.0.2.2:18080`。团队文件可从「我的文件」或「账号与连接」连接同一部署的 Dashboard，使用当前账号密码换取独立会话。该入口要求 Controller 根地址下有 /dashboard/ 反向代理。头像优先加载 Matrix 成员头像，再尝试已连接的 Dashboard 账号头像和部署默认头像。加载期间或请求失败时，已识别的账号使用与 iOS 共用的内置头像。构建请保留仓库中的 `ios/Sources/ATUI/Avatars` 目录。
+本地 main-dev 模拟器验证时，Matrix 和 Controller 均填 `http://10.0.2.2:18080`。团队文件和账号头像使用 Matrix 登录令牌访问 Controller。头像优先加载 Matrix 成员头像。加载期间或请求失败时，已识别的账号使用与 iOS 共用的内置头像。构建请保留仓库中的 `ios/Sources/ATUI/Avatars` 目录。
 
 ## 本地语音输入
 
 允许麦克风权限后可在输入栏内录音，最长 60 秒。点击方块结束录音并把转写结果追加到当前草稿。录音时主动点「发送」会等待最终识别成功后发送一次。停顿或超时不会自动发送。点叉号、切换房间或离开前台会丢弃未完成的录音和转写，保留原草稿。
 
-优先使用 Android 12 以上可用的端侧识别服务。缺少该服务时使用 Android AudioRecord 和 ONNX Runtime 1.22.0 在设备上转写中文。首次完成录音时从 Controller 同根地址的 `dashboard/speech/ff41770/models/onnx-community/whisper-tiny/` 获取 Dashboard 随附的量化模型、分词表和生成配置，合计约 43 MB。文件校验 SHA-256 后缓存，系统清除缓存后需要重新下载。缺失该版本资源时保留文本草稿并提示重试。
+优先使用 Android 12 以上可用的端侧识别服务。缺少该服务时使用 Android AudioRecord 和 ONNX Runtime 1.22.0 在设备上转写中文。首次完成录音时从 Hugging Face 下载固定版本的 onnx-community/whisper-tiny（ff41770）量化模型、分词表和生成配置，合计约 43 MB。文件校验 SHA-256 后缓存，系统清除缓存后需要重新下载。缺失该版本资源时保留文本草稿并提示重试。
 
 模型请求不携带用户凭据。音频仅保留在本次操作的内存中，不上传至服务端。模型许可随 APK 存放于 `assets/whisper-LICENSE.txt`。语音输入不会自动使用付费服务。
 

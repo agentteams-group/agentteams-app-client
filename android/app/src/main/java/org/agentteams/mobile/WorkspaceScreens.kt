@@ -128,12 +128,12 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
             code == 403 -> "没有权限访问此文件"
             code == 409 -> "文件版本已变化，请重新打开产物"
             code == 404 -> "文件已移动或删除，请刷新列表"
-            code == 401 || error is StorageLoginRequired -> error.localizedMessage.orEmpty()
+            code == 401 -> error.localizedMessage.orEmpty()
             code != null -> "加载文件失败（$code）"
             error is java.io.IOException -> "无法加载文件，请检查网络后重试"
             else -> "无法打开文件"
         })
-        if (error != null && code !in listOf(401, 403, 404, 409) && error !is StorageLoginRequired) {
+        if (error != null && code !in listOf(401, 403, 404, 409)) {
             Action("重试", primary = true) { retry() }
         }
     }
@@ -179,23 +179,10 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
         if (!agent && selected != null && team == null) {
             scopes()
             Text("团队文件区已不可访问")
-        } else if (team != null && (state.session?.dashboard == null || state.storageExpired)) {
-            scopes()
-            Column(Modifier.verticalScroll(rememberScrollState())) { StorageConnection(state, model::loginStorage) }
         } else holder.SaveableStateProvider(selected ?: "") {
             Directory(model, team?.name, select, agent = agent, voice = voice?.takeIf { it.scope in setOf("up_folder","root_folder","folder") || it.id == team?.name.orEmpty() }, scopes = scopes)
         }
     }
-}
-
-@Composable internal fun StorageConnection(state: AppState, login: (String) -> Unit) {
-    var password by remember { mutableStateOf("") }
-    Text(if (state.storageExpired) "Dashboard 连接已过期，请重新连接" else "连接 Dashboard，显示账号头像并访问团队文件", Modifier.padding(vertical = 12.dp))
-    Text("${state.session?.controller}dashboard/ · ${state.session?.userId}", style = MaterialTheme.typography.bodySmall)
-    OutlinedTextField(password, { password = it }, label = { Text("Dashboard 密码") },
-        singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-        visualTransformation = PasswordVisualTransformation())
-    Action(if (state.storageExpired) "重新连接" else "连接", password.isNotEmpty() && !state.busy, primary = true) { login(password); password = "" }
 }
 
 @Composable internal fun ReferencePicker(
@@ -208,9 +195,7 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
             Text("引用团队文件 · ${team.title}", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
             Action("完成（${picked.size}）", primary = true) { done(picked) }
         }
-        if (state.session?.dashboard == null || state.storageExpired) {
-            StorageConnection(state, model::loginStorage)
-        } else Directory(model, team.name, null, selectedKeys = keys) { file ->
+        Directory(model, team.name, null, selectedKeys = keys) { file ->
             val ref = file.reference
             when {
                 ref == null || !ref.belongsTo(team) -> "无法确认文件归属，请刷新或改用附件"
@@ -246,7 +231,7 @@ internal class PreviewRequest(val name: String, val needsConfirmation: suspend (
     var selectedPath by rememberSaveable { mutableStateOf<List<String>?>(null) }
     var generation by remember { mutableIntStateOf(0) }
     val account by model.state.collectAsStateWithLifecycle()
-    val thumbnails = remember(account.session?.id, account.session?.dashboard, team, generation) { ChatThumbnails() }
+    val thumbnails = remember(account.session?.id, team, generation) { ChatThumbnails() }
     val thumbnailSlots = remember { kotlinx.coroutines.sync.Semaphore(2) }
     val scope = rememberCoroutineScope()
     BackHandler((query.isNotEmpty() || directory != root) && preview == null) {

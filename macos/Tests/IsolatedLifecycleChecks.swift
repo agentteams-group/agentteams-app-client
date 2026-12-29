@@ -23,7 +23,7 @@ private struct CheckFailure: LocalizedError {
     }
     func workspace(_ session:AccountSession) async throws -> Workspace {
         let store = Workspace(restore:false,api:api)
-        store.signed = LoginSession(account:session,cookie:nil)
+        store.signed = LoginSession(account:session)
         store.profile = try await api.me(session)
         store.teams = try await api.list(session,"teams")
         store.apply(try await api.macSync(session,since:nil).sync)
@@ -254,7 +254,7 @@ private struct CheckFailure: LocalizedError {
     try await api.markRead(a,room:room,event:replyID)
     second.apply(try await api.macSync(b,since:second.matrix.nextBatch))
     let sender = Workspace(restore:false,api:api)
-    sender.signed = LoginSession(account:fixture,cookie:nil)
+    sender.signed = LoginSession(account:fixture)
     sender.apply(try await api.macSync(fixture,since:nil))
     guard second.markers[room] == replyID,let chat = sender.matrix.rooms[room],
           let timeline = sender.feeds[room],let reply = timeline.messages.first(where:{ $0.id == replyID }),
@@ -463,7 +463,7 @@ private func handler(_ name:String,_ arguments:[String:String]) throws {
 }
 
 private func checkPreviewLimits(_ alice:AccountSession) async throws {
-    let loginSession = LoginSession(account:alice,cookie:nil)
+    let loginSession = LoginSession(account:alice)
     for path in ["declared.bin","streamed.bin"] {
         let unknown = WorkFile(source:.personal("alice"),path:path,size:0)
         do {
