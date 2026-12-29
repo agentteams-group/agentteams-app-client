@@ -118,7 +118,7 @@ class SecureInputTicket(
         "verification_required" -> "请本人完成 Google 验证，再请 Manager 重新发起授权。"
         "pending" -> "等待输入"
         "processing" -> "正在保存…"
-        "saved" -> "已保存，待验证"
+        "saved" -> if (deviceProvider == DeviceLoginProvider.CHATGPT) "已完成授权" else "已保存，待验证"
         "cancelled" -> "已取消"
         "conflict" -> if (showsDestination) "目标已变化，请重新发起" else "存在同名连接，原连接保留"
         else -> "保存失败，请检查配置"
