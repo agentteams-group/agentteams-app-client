@@ -42,6 +42,7 @@ import java.time.format.DateTimeFormatter
 ) {
     @Serializable data class Details(val done: Int = 0, val total: Int = 0)
     val expired get() = state == "expired" || deadline?.let { PersistLimits.instant(it)?.isAfter(Instant.now()) == false } == true
+    val needsBudget get() = state == "budget_reached" || (tokensUsed != null && maxTokens != null && tokensUsed >= maxTokens)
     val paused get() = expired || state == "budget_reached"
     val canResume get() = paused && generation.isNotBlank()
     val reason: String? get() = when {
@@ -76,8 +77,8 @@ object PersistLimits {
             (end != null && instant(end)?.isAfter(Instant.now()) != true)) return "请选择未来的截止时间"
         val total = maxTokens ?: watch?.maxTokens
         if (total != null && total !in 1L..9_007_199_254_740_991L) return "请输入有效的正整数 Token 总预算"
-        val used = watch?.tokensUsed ?: if (watch?.state == "budget_reached") watch.maxTokens else null
-        if ((watch?.state == "budget_reached" && maxTokens == null) ||
+        val used = watch?.tokensUsed ?: if (watch?.needsBudget == true) watch.maxTokens else null
+        if ((watch?.needsBudget == true && maxTokens == null) ||
             (total != null && used != null && total <= used)) return "Token 总预算必须大于已用量"
         return null
     }

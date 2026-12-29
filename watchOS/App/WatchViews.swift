@@ -248,7 +248,7 @@ private struct WatchLimits: View {
     var body: some View {
         let paused = !blocked && watch?.paused == true
         let needsTime = watch?.needsDeadline == true
-        let needsBudget = watch?.state == "budget_reached"
+        let needsBudget = watch?.needsBudget == true
         let duration = Int(hours)
         let tokens = Int64(budget)
         // The controller accepts RFC 3339 deadlines with four-digit years.

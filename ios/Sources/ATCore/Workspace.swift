@@ -11,6 +11,11 @@ public struct TaskPersist: Decodable, Sendable, Equatable {
             (try? Date(deadline,strategy:.iso8601.time(includingFractionalSeconds:true)))
     }
     public var needsDeadline: Bool { state == "expired" || (deadlineDate.map { $0 <= Date() } ?? false) }
+    public var needsBudget: Bool {
+        if state == "budget_reached" { return true }
+        guard let maxTokens, let tokensUsed else { return false }
+        return tokensUsed >= maxTokens
+    }
     public var paused: Bool { state == "budget_reached" || needsDeadline }
     public static func taskStatus(_ status: String, watch: TaskPersist?) -> String {
         guard !["completed","cancelled","revision","blocked","failed","error"].contains(status) else { return status }
@@ -93,7 +98,11 @@ extension TaskPersist {
             guard maxTokens > 0, maxTokens <= 9_007_199_254_740_991 else { throw PersistError.budget }
             body["maxTokens"] = .number(Double(maxTokens))
         }
-        if current?.state == "budget_reached" && maxTokens == nil { throw PersistError.used }
+        if let current, current.needsBudget {
+            guard let maxTokens, maxTokens > (current.tokensUsed ?? current.maxTokens ?? 0) else {
+                throw PersistError.used
+            }
+        }
         if let budget = maxTokens ?? current?.maxTokens, let used = current?.tokensUsed, budget <= used {
             throw PersistError.used
         }

@@ -203,7 +203,7 @@ struct PersistControls: View {
         if expired || limits.limitTime {
             DatePicker("截止时间",selection:$limits.deadline,in:Date()...,displayedComponents:[.date,.hourAndMinute])
         }
-        TextField(watch?.state == "budget_reached" ? "新的 Token 总预算（必填）" : "Token 总预算（选填）",text:$limits.budget)
+        TextField(watch?.needsBudget == true ? "新的 Token 总预算（必填）" : "Token 总预算（选填）",text:$limits.budget)
             .keyboardType(.numberPad).textFieldStyle(.roundedBorder)
         Text(watch == nil ? "设置预算需启用 Langfuse 用量上报。" : "恢复时沿用原目标和已用额度，未修改的限制保留。").font(.meta)
         Button(watch == nil ? "开启持续模式" : "恢复任务") { save("follow_up") }.buttonStyle(ActionStyle(primary:true))

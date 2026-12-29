@@ -390,7 +390,7 @@ class MainActivity : ComponentActivity() {
     var hours by remember(item) { mutableStateOf("") }
     var budget by remember(item) { mutableStateOf("") }
     val needsTime = watch?.expired == true
-    val needsBudget = watch?.state == "budget_reached"
+    val needsBudget = watch?.needsBudget == true
     if (watch == null) Field("目标与验收条件", goal) { goal = it }
     else Text("时长从现在起算。留空沿用原限制。")
     Field(if (needsTime) "从现在起延长几小时" else "时长（小时，选填）", hours) { hours = it }

@@ -27,6 +27,20 @@ import Testing
     #expect(off == ["mode":.string("off"),"goal":.string(""),"generation":.string("g1")])
 }
 
+@Test func resumeRequiresBothExpiredLimits() throws {
+    let snapshot = #"{"mode":"follow_up","generation":"g","state":"expired","maxTokens":500,"tokensUsed":501}"#
+    let watch = try JSONDecoder().decode(TaskPersist.self,from:Data(snapshot.utf8))
+    #expect(watch.needsDeadline && watch.needsBudget)
+    func resume(_ deadline:Date?, _ budget:Int64?) throws -> [String:JSONValue] {
+        try TaskPersist.requestBody(mode:"follow_up",goal:"",current:watch,deadline:deadline,maxTokens:budget)
+    }
+    let future = Date().addingTimeInterval(3600)
+    #expect(throws:(any Error).self) { try resume(future,nil) }
+    #expect(throws:(any Error).self) { try resume(nil,502) }
+    let body = try resume(future,502)
+    #expect(body["maxTokens"] == .number(502))
+}
+
 @Test func expiredAndUnavailable() throws {
     let old = try JSONDecoder().decode(TaskPersist.self,from:Data(#"{"mode":"follow_up","generation":"g","state":"tracking","deadline":"2020-01-01T01:00:00.100Z"}"#.utf8))
     #expect(old.needsDeadline && old.paused)
