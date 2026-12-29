@@ -146,8 +146,7 @@ struct Detail: View {
     let approve: (Bool) -> Void
     let compose: () -> Void
     let stop: () -> Void
-    var persist: (String, String) -> Void = { _, _ in }
-    @State private var target = ""
+    var persist: (String, String, Date?, Int64?) -> Void = { _, _, _, _ in }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -214,7 +213,8 @@ struct Detail: View {
                 if let task = card.trackedTask {
                     HStack(spacing: 5) {
                         if let watch = task.persist {
-                            let paused = reducePersistMotion || task.status == "blocked" || watch.state == "unavailable"
+                            let paused = reducePersistMotion || task.status == "blocked" || watch.paused ||
+                                watch.state.hasSuffix("unavailable")
                             TimelineView(.animation(minimumInterval: 1.0 / 15, paused: paused)) { time in
                                 Image(systemName: "arrow.triangle.2.circlepath")
                                     .foregroundStyle(Color.primary)
@@ -222,24 +222,84 @@ struct Detail: View {
                                     .accessibilityHidden(true)
                             }.fixedSize()
                         }
-                        Text("持续模式 · " + (task.persist != nil && task.status == "blocked" ? "已暂停" : task.persist?.progress ?? "已关闭"))
+                        Text("持续模式 · " + (task.persist != nil && task.status == "blocked" ? "任务受阻" : task.persist?.progress ?? "已关闭"))
                     }.font(.watchMeta)
-                    if let url = task.persist?.goal, !url.isEmpty { Text(url).font(.watchMeta) }
-                    if card.managesTask {
-                        if task.persist != nil {
-                            Tile(icon: "stop.fill", color: .warning, title: "关闭巡检") { persist("off", "") }
-                        } else {
-                            TextField("目标与验收条件", text: $target)
-                            Tile(icon: "repeat", color: .brand, title: "开启巡检") {
-                                let url = target.trimmingCharacters(in: .whitespacesAndNewlines)
-                                persist("follow_up", url)
-                            }
-                        }
-                    }
+                    WatchLimits(watch: task.persist, editable: card.managesTask, blocked: task.status == "blocked",
+                                persist: persist)
+                        .id([task.persist?.generation, task.persist?.state, task.status])
                 }
             default: Tile(icon: "arrowshape.turn.up.left.fill", color: .brand, title: "语音回复", action: compose)
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct WatchLimits: View {
+    let watch: TaskPersist?
+    let editable: Bool
+    let blocked: Bool
+    let persist: (String, String, Date?, Int64?) -> Void
+    @State private var target = ""
+    @State private var hours = ""
+    @State private var budget = ""
+    @State private var confirmOff = false
+    @State private var editing = false
+
+    var body: some View {
+        let paused = !blocked && watch?.paused == true
+        let needsTime = watch?.needsDeadline == true
+        let needsBudget = watch?.state == "budget_reached"
+        let duration = Int(hours)
+        let tokens = Int64(budget)
+        // The controller accepts RFC 3339 deadlines with four-digit years.
+        let deadline = duration.flatMap { hours -> Date? in
+            guard hours > 0 else { return nil }
+            let date = Date().addingTimeInterval(Double(hours) * 3600)
+            return date.timeIntervalSince1970 < 253402300800 ? date : nil
+        }
+        let invalidTime = (needsTime || !hours.isEmpty) && deadline == nil
+        let used = watch?.tokensUsed ?? (needsBudget ? watch?.maxTokens : nil) ?? 0
+        let invalidBudget = (needsBudget || !budget.isEmpty) && (tokens ?? 0) <= used
+        if let watch {
+            if !watch.limitsSummary.isEmpty { Text(watch.limitsSummary).font(.watchMeta) }
+            if let goal = watch.goal, !goal.isEmpty { Text(goal).font(.watchMeta) }
+            if paused {
+                Text("已完成的工作会保留。进行中的步骤仍可提交，恢复后再派发新步骤。").font(.watchMeta)
+                if !editable { Text("请联系管理员调整限制后恢复。").font(.watchMeta) }
+            }
+        }
+        if editable {
+            if let watch, watch.generation.isEmpty {
+                Text("缺少巡检版本，请刷新后重试。").font(.watchMeta)
+            } else {
+                if let watch, !paused, !blocked, !watch.state.hasSuffix("unavailable") {
+                    Tile(icon: "clock", color: .brand, title: editing ? "收起" : "调整限制") { editing.toggle() }
+                }
+                if watch == nil || paused || editing {
+                    if watch == nil { TextField("目标与验收条件", text: $target) }
+                    else { Text("时长从现在起算。留空沿用原限制。").font(.watchMeta) }
+                    TextField(needsTime ? "从现在起延长几小时" : "时长（小时，选填）", text: $hours)
+                    TextField(needsBudget ? "提高 Token 总预算" : "Token 总预算（选填）", text: $budget)
+                    if invalidTime || invalidBudget {
+                        Text(invalidTime ? "请输入正整数小时数。" : "总预算须为大于已用量的整数。").font(.watchMeta)
+                    }
+                    Tile(icon: "repeat", color: .brand, title: paused ? "调整并恢复" : watch == nil ? "开启巡检" : "保存限制") {
+                        persist("follow_up", watch?.goal ?? target.trimmingCharacters(in: .whitespacesAndNewlines),
+                                deadline, tokens)
+                    }.disabled(invalidTime || invalidBudget || (editing && deadline == nil && tokens == nil))
+                }
+                if watch != nil {
+                    Tile(icon: "stop.fill", color: .warning, title: paused ? "关闭并恢复" : "关闭巡检") {
+                        confirmOff = true
+                    }.alert(paused ? "关闭巡检并恢复任务？" : "关闭巡检？", isPresented: $confirmOff) {
+                        Button("取消", role: .cancel) {}
+                        Button("确认关闭", role: .destructive) { persist("off", "", nil, nil) }
+                    } message: {
+                        Text("任务将不再受巡检的截止时间和 Token 预算限制。")
+                    }
+                }
+            }
+        }
     }
 }
 
