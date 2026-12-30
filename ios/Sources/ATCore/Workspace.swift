@@ -125,8 +125,8 @@ public enum TaskWorkbench: String, CaseIterable, Sendable {
         return allCases.filter {
             switch $0 {
             case .development:
-                return !extensions.isDisjoint(with:["diff","patch","swift","kt","go","rs","js","tsx","ts","java","py"]) ||
-                    matches(#"研发|开发|编程|代码|重构|单元测试|前端|后端|修复.{0,10}(问题|缺陷|故障|报错|崩溃)|\b(bugfix|bug|coding|refactor|implement|github|git|repository|pull request|fix (?:a |the )?(?:crash|regression))\b|\.(tsx?|jsx?|go|py|rs|java|vue|kt|swift)\b"#)
+                return !extensions.isDisjoint(with:["diff","patch","swift","kt","go","rs","js","jsx","tsx","ts","java","py","vue","html","css","sh","sql"]) ||
+                    matches(#"研发|开发|编程|代码|重构|单元测试|前端|后端|修复.{0,10}(问题|缺陷|故障|报错|崩溃)|\b(bugfix|bug|coding|refactor|implement|github|git|repository|pull request|fix (?:a |the )?(?:crash|regression))\b|\.(tsx?|jsx?|go|py|rs|java|vue|kt|swift|diff|patch)\b"#)
             case .ppt:
                 return !extensions.isDisjoint(with:["ppt","pptx"]) || matches(#"ppt|演示文稿|演示稿|幻灯片|powerpoint|\bslides?\b"#)
             case .video:
@@ -150,7 +150,7 @@ public enum TaskWorkbench: String, CaseIterable, Sendable {
         guard !file.sensitive else { return false }
         let ext = (file.name as NSString).pathExtension.lowercased()
         switch self {
-        case .development: return ["patch","diff","zip","tar","gz","go","py","rs","swift","kt","java","js","jsx","ts","tsx","html","css","json","yaml","yml","sh","sql"].contains(ext)
+        case .development: return ["patch","diff","zip","tar","gz","go","py","rs","swift","kt","java","js","jsx","ts","tsx","vue","html","css","json","yaml","yml","sh","sql"].contains(ext)
         case .ppt: return ["ppt","pptx","pdf"].contains(ext)
         case .video: return ["mp4","mov","m4v","webm"].contains(ext)
         case .music: return ["mp3","wav","flac","m4a","ogg","aac"].contains(ext)

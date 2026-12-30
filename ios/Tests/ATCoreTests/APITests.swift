@@ -1187,6 +1187,23 @@ struct APITests {
         #expect(state.rooms["!a:s"]?.timeline.map(\.body) == ["完成"])
     }
 
+    @Test func historyPagesExcludeOrdinaryArchivesAndUseOnlyReads() async throws {
+        let api = client { request in
+            #expect(request.httpMethod == "GET")
+            #expect(request.url?.path == "/prefix/api/v1/tasks")
+            let query = request.url?.query ?? ""
+            #expect(query.contains("scope=archived"))
+            if query.contains("from=0") {
+                return (200,#"{"tasks":[{"task_id":"old","main_task_id":"old","task_kind":"main"}],"has_more":true,"next_from":1}"#)
+            }
+            #expect(query.contains("from=1"))
+            return (200,#"{"tasks":[{"task_id":"legacy-a","main_task_id":"legacy-a","task_kind":"history","legacy_status":"active"}],"has_more":false,"next_from":null}"#)
+        }
+        let rows = try await api.taskHistory(session())
+        #expect(rows.map(\.task_id) == ["legacy-a"])
+        #expect(rows.first?.legacy_status == "active")
+    }
+
     @Test func serverFailureIsNotReportedAsEmptyTasks() async throws {
         let api = client { _ in (503, #"{"error":"storage unavailable"}"#) }
         do { _ = try await api.tasks(session()); Issue.record("Expected error") }

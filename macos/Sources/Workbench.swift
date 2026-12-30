@@ -109,6 +109,45 @@ struct TaskNavigationButton: View {
     }
 }
 
+private struct ArchivedTaskHistory: View {
+    let store: Workspace
+    @State private var rows: [TaskRecord] = []
+    @State private var failed = false
+
+    var body: some View {
+        let filtered = rows.filter { row in
+            store.work.query.isEmpty || (row.title ?? row.task_id).localizedCaseInsensitiveContains(store.work.query)
+        }
+        VStack(spacing:0) {
+            if failed { Text("无法读取历史任务") }
+            if !filtered.isEmpty {
+                DisclosureGroup("历史任务（只读） · " + String(filtered.count)) {
+                    ScrollView {
+                        LazyVStack(alignment:.leading) {
+                            ForEach(filtered.indices,id:\.self) { i in
+                                let row = filtered[i]
+                                Text(row.title ?? row.task_id)
+                                Text((row.team_id ?? "") + " · 原状态 " + (row.legacy_status ?? "未知")).font(.caption)
+                            }
+                        }
+                    }.frame(maxHeight:180)
+                }.padding(.horizontal,20)
+            }
+        }.task(id:store.session?.id) {
+            rows = []
+            failed = false
+            guard let session = store.session else { return }
+            do {
+                let items = try await store.api.taskHistory(session)
+                guard !Task.isCancelled, store.session?.id == session.id else { return }
+                rows = items
+            } catch {
+                if !Task.isCancelled, store.session?.id == session.id { failed = true }
+            }
+        }
+    }
+}
+
 struct Workbench: View {
     @Bindable var store: Workspace
     var body: some View {
@@ -183,6 +222,9 @@ struct Workbench: View {
         }
         return VStack(spacing:0) {
             boardFilters(records)
+            if store.work.archive && store.work.archiveScope == .all && store.work.project.isEmpty {
+                ArchivedTaskHistory(store:store).id(refresh)
+            }
             if matching.isEmpty && unlisted.isEmpty {
                 ContentUnavailableView(store.work.query.isEmpty ? "暂无任务" : "未找到匹配任务",systemImage:"briefcase")
             } else {

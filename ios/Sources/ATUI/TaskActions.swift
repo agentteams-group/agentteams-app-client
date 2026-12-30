@@ -264,6 +264,21 @@ struct RoomDeletionNotice: View {
 }
 
 struct ArchiveList: View {
+    @State private var history: [TaskRecord] = []
+    @State private var historyError: String?
+    private func loadHistory() async {
+        history = []
+        historyError = nil
+        guard let session = store.session else { return }
+        do {
+            let rows = try await store.api.taskHistory(session)
+            guard !Task.isCancelled, session.id == store.session?.id else { return }
+            history = rows
+        } catch {
+            if !Task.isCancelled, session.id == store.session?.id { historyError = "无法读取历史任务" }
+        }
+    }
+
     let store: AppStore
     @State private var team = ""
     @Environment(\.dismiss) private var dismiss
@@ -302,7 +317,21 @@ struct ArchiveList: View {
                         TaskActions(store: store, room: room.id, name:name)
                     }
                 }
-            }.refreshable { await store.refresh() }
+                if let historyError { ErrorBanner(text:historyError) }
+                let snapshots = history.filter { team.isEmpty || $0.team_id == team }
+                if !snapshots.isEmpty {
+                    Section("历史任务（只读）") {
+                        ForEach(snapshots.indices,id: \.self) { i in
+                            let row = snapshots[i]
+                            VStack(alignment:.leading,spacing:4) {
+                                Text(row.title ?? row.task_id)
+                                Text((row.team_id ?? "") + " · 原状态 " + (row.legacy_status ?? "未知")).font(.caption)
+                            }
+                        }
+                    }
+                }
+            }.task(id:store.session?.id) { await loadHistory() }
+            .refreshable { await store.refresh(); await loadHistory() }
             .detailBar("已归档").toolbar { Button("完成") { dismiss() } }
         }
     }

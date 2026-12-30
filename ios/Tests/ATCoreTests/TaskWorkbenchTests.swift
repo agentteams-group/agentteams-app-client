@@ -6,7 +6,10 @@ import Testing
     #expect(TaskWorkbench.discover(hints:["创作 60 秒抒情慢歌风原创纯音乐"]) == [.music])
     #expect(TaskWorkbench.discover(hints:["修复登录崩溃","给短剧配乐","演示稿"]) == TaskWorkbench.allCases)
     #expect(TaskWorkbench.discover(hints:["annual report"],filenames:["demo.FLAC","diff.patch"]) == [.development,.music])
-    #expect(TaskWorkbench.discover(hints:["总结本周工作"]).isEmpty)
+    #expect(TaskWorkbench.discover(hints:["总结本周工作"], filenames:["a.pdf","x.json"]).isEmpty)
+    for file in ["x.kt","x.swift","x.vue","x.jsx","x.patch","x.sql"] {
+        #expect(TaskWorkbench.discover(hints:[], filenames:[file]) == [.development])
+    }
 }
 
 @Test func pauseAndResumeLimits() throws {
@@ -68,4 +71,11 @@ import Testing
         let file = WorkspaceFile(name:name, source:.artifact(task:"main",team:nil,id:nil,version:nil))
         #expect(TaskWorkbench.allCases.filter { $0.accepts(file) } == [kind])
     }
+}
+
+@Test func legacySnapshotIsNeverBoundToAnExecutionRoom() throws {
+    let data = Data(#"{"task_id":"legacy-a","main_task_id":"legacy-a","task_kind":"history","legacy_status":"active","status":"blocked","room_id":"!stale:s"}"#.utf8)
+    let record = try JSONDecoder().decode(TaskRecord.self,from:data)
+    #expect(record.legacy_status == "active")
+    #expect(TaskRecord.merge([record],workflow:[]).isEmpty)
 }
