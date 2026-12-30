@@ -3,6 +3,15 @@ import Testing
 @testable import ATCore
 
 struct ConversationTests {
+    @Test(arguments:["@manager:s","@teami:s"])
+    func managerDisplayPreservesMemberIDs(_ id: String) {
+        var room = ChatRoom(id:"!r:s")
+        room.members = [id:"Manager","@manager:other":"Another member"]
+        #expect(room.displayingTeami(id).members == [id:"Teami","@manager:other":"Another member"])
+        #expect(room.displayingTeami("@missing:s").members == room.members)
+        #expect(room.members[id] == "Manager")
+    }
+
     @Test func workerWakeRequiresAnUnambiguousDirectRoom() {
         var room = ChatRoom(id:"!dm:s")
         room.members = ["@me:s":"Me","@w:s":"Worker"]

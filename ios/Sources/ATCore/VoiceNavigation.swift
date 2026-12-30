@@ -297,7 +297,7 @@ package struct VoiceNavigationAction: Decodable, Equatable {
         case "会话任务", "当前会话任务", "本会话任务", "这个会话的任务": return page(.chatTasks)
         case "任务", "任务首页", "任务看板", "任务列表", "任务动态", "opentaskboard": return Self(action:.openTaskBoard)
         case "产物", "产物页面", "产物界面", "我的产物", "产物列表", "openartifacts": return Self(action:.openArtifacts)
-        case "agentteams助手", "平台助手": return Self(action:.openAssistant,target:"AgentTeams 助手")
+        case "teami": return Self(action:.openAssistant,target:"Teami")
         case "进行中的任务", "进行中任务": return Self(action:.filterTasks,scope:"active")
         case "哪些任务卡住了", "受阻任务": return Self(action:.filterTasks,scope:"blocked")
         case "哪些任务待验收", "待验收任务": return Self(action:.filterTasks,scope:"review")

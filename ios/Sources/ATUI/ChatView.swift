@@ -76,7 +76,7 @@ struct ChatView: View {
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    private var room: ChatRoom? { store.matrix.rooms[destination.id] }
+    private var room: ChatRoom? { store.matrix.rooms[destination.id]?.displayingTeami(store.managers.first?.matrixUserID) }
     private var secureInput: ManagerChatContext? {
         guard !searching, thread == nil, let session = store.session, let room,
               let target = store.secureInputManager(destination) else { return nil }
@@ -278,7 +278,7 @@ struct ChatView: View {
                         store.allAssistants.first { $0.matrixUserID == target }
                     }
                     let online = agent?.isOnline
-                    let role = identity?.team.map { "团队助手 · " + $0 } ?? "平台助手"
+                    let role = identity?.team.map { "团队助手 · " + $0 } ?? "AgentTeams 平台助手"
                     AssistantIdentity(store:store,roomID:destination.id,parentID:destination.parentID,name:displayTitle,role:destination.parentID == nil ? role : identity?.name ?? role,online:online) {
                         assistantActions = true
                     }.popover(isPresented:$assistantActions) {
@@ -300,7 +300,7 @@ struct ChatView: View {
                             }
                     }
                 } else {
-                    let role = destination.target == nil ? "\(room?.members.count ?? 0) 位成员" : destination.team.map { "团队助手 · " + $0 } ?? "平台助手"
+                    let role = destination.target == nil ? "\(room?.members.count ?? 0) 位成员" : destination.team.map { "团队助手 · " + $0 } ?? "AgentTeams 平台助手"
                     HStack(spacing: 8) {
                         Avatar(store: store, roomID: destination.id, side: 30)
                         VStack(alignment: .leading, spacing: 1) {
@@ -514,12 +514,13 @@ struct ChatView: View {
             ForEach(ids,id:\.self) { id in
                 let reader = readers.first { $0.id == id }
                 let result = results.first { $0.id == id }
-                let name = reader?.name ?? room?.members[id] ?? id
+                let manager = store.managers.first?.matrixUserID == id
+                let name = manager ? "Teami" : reader?.name ?? room?.members[id] ?? id
                 HStack {
                     Avatar(store:store,roomID:destination.id,userID:id,side:26)
                     VStack(alignment:.leading,spacing:3) {
                         Text(name).font(.copy)
-                        if name != id && (groupReadStatus || result != nil) {
+                        if !manager && name != id && (groupReadStatus || result != nil) {
                             Text(id).font(.meta).foregroundStyle(Color.muted)
                         }
                         if let result {
@@ -1181,7 +1182,7 @@ struct ChatView: View {
                 }
             }
             if let user = draft.mention {
-                Button((room?.mentionToken(user) ?? user) + " ×") { draft.mention = nil }.frame(minHeight:44)
+                Button((store.managers.first?.matrixUserID == user ? "@Teami" : room?.mentionToken(user) ?? user) + " ×") { draft.mention = nil }.frame(minHeight:44)
             }
             if canCompose, !recordingBar, let room, let user = store.session?.userID,
                showMentions || (composerFocused && draft.mentionQuery(at:cursor) != nil) {
@@ -2268,7 +2269,7 @@ private struct MessageBubble: View {
     @Binding var draft: Draft
     let locate: (String) -> Void
     private var mine: Bool { message.sender == store.session?.userID }
-    private var room: ChatRoom? { store.matrix.rooms[roomID] }
+    private var room: ChatRoom? { store.matrix.rooms[roomID]?.displayingTeami(store.managers.first?.matrixUserID) }
     @ViewBuilder private func attachmentView(_ file: WorkspaceFile, imageURI: String?, delivery: TaskDelivery?) -> some View {
         #if os(iOS)
         if file.isVideo {

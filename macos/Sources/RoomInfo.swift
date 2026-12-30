@@ -45,7 +45,9 @@ struct RoomInfo: View {
                 Avatar(store:store,name:name,pictures:[store.portrait(id,in:room)],size:30)
                 VStack(alignment:.leading,spacing:2) {
                     Text(name).lineLimit(1)
-                    Text(id).font(.caption).foregroundStyle(.secondary).lineLimit(1).textSelection(.enabled)
+                    if store.managers.first?.text("matrixUserID") != id {
+                        Text(id).font(.caption).foregroundStyle(.secondary).lineLimit(1).textSelection(.enabled)
+                    }
                 }
                 Spacer()
                 Text(role(id)).font(.caption).foregroundStyle(.secondary)
@@ -60,7 +62,7 @@ struct RoomInfo: View {
     func role(_ id: String) -> String {
         if let agent = (store.managers + store.workers).first(where:{ $0.text("matrixUserID") == id }) {
             if store.teams.contains(where:{ $0.text("leaderName") == agent.text("name") }) { return "团队助手" }
-            return store.managers.contains(where:{ $0.text("matrixUserID") == id }) ? "平台助手" : "Worker"
+            return store.managers.contains(where:{ $0.text("matrixUserID") == id }) ? "AgentTeams 平台助手" : "Worker"
         }
         let account = id == store.user ? store.profile?.name : store.humans.first(where:{ $0.text("matrixUserID") == id })?["name"]?.string
         if store.teams.contains(where:{

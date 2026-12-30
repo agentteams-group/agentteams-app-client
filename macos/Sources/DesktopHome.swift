@@ -158,7 +158,7 @@ struct DesktopHome: View {
 
     func composer(_ id:String,_ width:CGFloat) -> some View {
         HStack(spacing:14) {
-            Text("AgentTeams 助手")
+            Text("Teami")
             Divider().frame(height:20)
             TextField("想和助手聊什么？",text:$draft).textFieldStyle(.plain).onSubmit { send(id) }
             if width > 700 {

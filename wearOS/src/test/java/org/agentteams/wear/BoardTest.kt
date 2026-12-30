@@ -78,7 +78,7 @@ class BoardTest {
     @Test fun roomAndRoleBoundaries() {
         val room = state.rooms.getValue("!room")
         val board = load()
-        assertEquals("Manager", board.routes.single().name)
+        assertEquals("Teami", board.routes.single().name)
         assertTrue(board.pending.single().approval!!.allowed())
         assertTrue(load(admin = 2).items.isEmpty())
         assertTrue(load(archived = setOf("!room")).routes.isEmpty())

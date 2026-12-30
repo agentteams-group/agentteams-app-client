@@ -5,6 +5,15 @@ import org.junit.Test
 import kotlin.test.*
 
 class ConversationTest {
+    @Test fun managerDisplayPreservesMemberIDs() {
+        for (id in listOf("@manager:s", "@teami:s")) {
+            val room = ChatRoom("!r:s", members = mapOf(id to "Manager", "@manager:other" to "Another member"))
+            assertEquals(mapOf(id to "Teami", "@manager:other" to "Another member"), room.displayingTeami(id).members)
+            assertEquals(room, room.displayingTeami("@missing:s"))
+            assertEquals("Manager", room.members[id])
+        }
+    }
+
     @Test fun preselectedWorkerDoesNotReplaceFileNameOrCaption() {
         val worker = "@w:s"
         assertEquals("", addressedBody("", worker, worker, true))

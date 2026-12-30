@@ -229,7 +229,7 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
 @OptIn(ExperimentalFoundationApi::class)
 @Composable fun ChatScreen(state: AppState, model: AppViewModel, destination: RoomDestination) {
     val focus = LocalFocusManager.current
-    val room = state.matrix.rooms[destination.id]
+    val room = state.matrix.rooms[destination.id]?.displayingTeami(state.managers.firstOrNull()?.matrixUserID)
     val team = state.teams.firstOrNull { it.teamRoomID == destination.id }
     val thumbnails = remember(state.session, destination.id) { ChatThumbnails() }
     val teamIcon = remember(state.teams, state.tasks, destination.id) { state.roomAvatar(destination.id) }
@@ -764,7 +764,7 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                 val online = agent?.phase == "Running" && agent.state !in setOf("Stopped", "Sleeping")
                 var actions by remember(destination.id) { mutableStateOf(false) }
                 val role = state.teams.firstOrNull { it.leaderDMRoomID == destination.id }
-                    ?.let { "团队助手 · ${it.title}" } ?: "平台助手"
+                    ?.let { "团队助手 · ${it.title}" } ?: "AgentTeams 平台助手"
                 val resumed = LocalLifecycleOwner.current.lifecycle.currentStateAsState().value == Lifecycle.State.RESUMED
                 val pending = remember(timeline, state.submitted, assistantPeer, state.session?.userId) {
                     val user = state.session?.userId.orEmpty()
@@ -1177,13 +1177,13 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                     (team?.admin?.matrixUserID ?: team?.admin?.matrixUserId) == id -> "管理员"
                     id == state.session?.userId && team?.isAdmin(state.profile, id) == true -> "管理员"
                     agent == null -> "成员"
-                    agent in state.managers -> "Manager"
+                    agent in state.managers -> "AgentTeams 平台助手"
                     state.teams.any { it.leaderName == agent.name } -> "Leader"
                     else -> "Worker"
                 }
                 ListItem(leadingContent = { Avatar(displayName, true, state.avatarKey(id)) },
-                    headlineContent = { Text(if (id == state.session?.userId) "$displayName（你）" else agent?.name ?: displayName) },
-                    supportingContent = { Text(id) }, trailingContent = { Text(role) })
+                    headlineContent = { Text(if (id == state.session?.userId) "$displayName（你）" else if (agent != null && agent in state.managers) "Teami" else agent?.name ?: displayName) },
+                    supportingContent = if (agent != null && agent in state.managers) null else ({ Text(id) }), trailingContent = { Text(role) })
             }
             item { SectionTitle("关联任务") }
             items(relatedTasks) { task ->
@@ -1401,7 +1401,7 @@ internal fun List<ChatMessage>.inlineReplyAt(index: Int, agents: Set<String>): S
         message.content.text("msgtype") == "m.text" &&
         !message.content.obj("org.agentteams.assistant_reminder")?.text("requestId").isNullOrBlank()
     val mine = message.sender == state.session?.userId
-    val room = state.matrix.rooms[state.selectedRoom?.id]
+    val room = state.matrix.rooms[state.selectedRoom?.id]?.displayingTeami(state.managers.firstOrNull()?.matrixUserID)
     val name = if (mine) "你" else room?.members?.get(message.sender)?.removePrefix("@")?.substringBefore(':') ?: message.sender
     var menu by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current

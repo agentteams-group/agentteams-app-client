@@ -41,6 +41,9 @@ extension Draft {
         let ids = Set(message.mentionedUsers)
         inlineMentions = room.mentionCandidates(excluding:user,query:"").compactMap { member in
             guard ids.contains(member.id) else { return nil }
+            if member.name == "Teami", ChatMention.contains("@Teami",in:text) {
+                return ChatMention(id:member.id,name:member.name,token:"@Teami")
+            }
             if ChatMention.contains(member.token,in:text) { return member }
             let full = ChatMention(id:member.id,name:member.name,token:member.id)
             return ChatMention.contains(full.token,in:text) ? full : nil
@@ -93,7 +96,7 @@ extension ChatMessage {
     func missingMentions(in room: ChatRoom) -> [String] {
         var seen = Set<String>()
         return mentionedUsers.filter { id in
-            seen.insert(id).inserted && !ChatMention.contains(room.mentionToken(id),in:body) && !ChatMention.contains(id,in:body)
+            seen.insert(id).inserted && !(room.members[id] == "Teami" && ChatMention.contains("@Teami",in:body)) && !ChatMention.contains(room.mentionToken(id),in:body) && !ChatMention.contains(id,in:body)
         }
     }
 }
@@ -139,12 +142,15 @@ struct MentionChoices: View {
                 ScrollView {
                     LazyVStack(spacing:0) {
                         ForEach(matches) { member in
-                            Button { choose(member) } label: {
+                            let manager = store.managers.first?.matrixUserID == member.id
+                            Button {
+                                choose(manager ? ChatMention(id:member.id,name:"Teami",token:"@Teami") : member)
+                            } label: {
                                 HStack(alignment:.top,spacing:8) {
                                     Avatar(store:store,roomID:room.id,userID:member.id,side:28)
                                     VStack(alignment:.leading,spacing:2) {
                                         Text("@" + member.name).font(.copy.weight(.medium)).foregroundStyle(MessageMentions.blue).lineLimit(1)
-                                        if member.token != "@" + member.name {
+                                        if !manager && member.token != "@" + member.name {
                                             Text(member.token).font(.meta).foregroundStyle(Color.muted)
                                                 .lineLimit(size.isAccessibilitySize ? nil : 2).truncationMode(.middle)
                                         }
@@ -153,7 +159,7 @@ struct MentionChoices: View {
                                 }.dynamicTypeSize(...DynamicTypeSize.accessibility1)
                                     .frame(minHeight:44).contentShape(Rectangle())
                             }.buttonStyle(.plain).multilineTextAlignment(.leading)
-                                .accessibilityLabel(member.name + "，" + member.id)
+                                .accessibilityLabel(manager ? "Teami，AgentTeams 平台助手" : member.name + "，" + member.id)
                                 .accessibilityIdentifier("mention." + member.id)
                         }
                     }

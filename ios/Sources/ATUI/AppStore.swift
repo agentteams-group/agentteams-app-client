@@ -259,7 +259,7 @@ public final class AppStore {
         if agent.role == "team_leader" || (agent.name == team?.leaderName && (agent.team == nil || agent.team == team?.name)) {
             return "团队负责人"
         }
-        return managers.contains { $0.matrixUserID == userID } ? "Manager" : "Worker"
+        return managers.contains { $0.matrixUserID == userID } ? "AgentTeams 平台助手" : "Worker"
     }
 
     var assistantRooms: [RoomDestination] {
@@ -270,7 +270,7 @@ public final class AppStore {
             for manager in managers where !teams.contains(where: { $0.leaderName == manager.name }) {
                 for id in [manager.roomID, manager.leaderDMRoomID].compactMap({ $0 }) where joined.contains(id) && !teams.contains(where: { $0.leaderDMRoomID == id }) {
                     guard !result.contains(where: { $0.id == id }) else { continue }
-                    result.append(RoomDestination(id: id, name: manager.name == "default" ? "AgentTeams 助手" : manager.name,
+                    result.append(RoomDestination(id: id, name: "Teami",
                                                   target: manager.matrixUserID))
                 }
             }
