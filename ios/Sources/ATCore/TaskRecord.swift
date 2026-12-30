@@ -3,11 +3,15 @@ import Foundation
 public struct TaskIndex: Decodable, Sendable {
     public let complete: Bool?
     public let tasks: [TaskRecord]?
+    public var next_from: Int? = nil
+    public var has_more: Bool? = nil
 }
 
 public struct TaskRecord: Decodable, Sendable, Equatable {
     public let task_id: String
     public var persist: TaskPersist? = nil
+    public var legacy_status: String? = nil
+    public var legacy_project_id: String? = nil
     public var workbenches: [String]? = nil
     public let parent_task_id, main_task_id, task_kind: String?
     public let title: String?
@@ -37,7 +41,7 @@ public struct TaskRecord: Decodable, Sendable, Equatable {
 
     public static func merge(_ index: [Self], workflow: [BoardTask]) -> [BoardTask] {
         var result = workflow
-        for task in index where task.task_kind != "execution" && (task.parent_task_id ?? "").isEmpty {
+        for task in index where task.task_kind != "history" && task.task_kind != "execution" && (task.parent_task_id ?? "").isEmpty {
             let project = task.project_id ?? ""
             let key = "\(task.team_id ?? "")/\(project)/\(task.task_id)"
             guard !result.contains(where: { $0.id == key }) else { continue }

@@ -787,7 +787,7 @@ struct QueuedDraft: Identifiable {
                 guard case .array = result[key] else { throw APIError.invalidResponse }
                 guard session?.id == s.id,revision == resourceRevision else { return }
                 if key == "tasks" {
-                    index = result.rows(key)
+                    index = result.rows(key).filter { $0.text("task_kind") != "history" }
                     complete = result["complete"] == .bool(true)
                 } else { self[keyPath:path] = result.rows(key) }
             } catch {

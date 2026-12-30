@@ -1330,6 +1330,18 @@ class ApiTest {
         assertEquals("POST", server.takeRequest().method)
     }
 
+    @Test fun taskHistoryReadsOnlyArchivedSnapshotsAcrossPages() = runBlocking {
+        enqueue("""{"tasks":[{"task_id":"old","title":"task","status":"completed","task_kind":"main"}],"has_more":true,"next_from":1}""")
+        enqueue("""{"tasks":[{"task_id":"legacy-a","title":"old","status":"blocked","main_task_id":"legacy-a","task_kind":"history","legacy_status":"active"}],"has_more":false,"next_from":null}""")
+        assertEquals("active", api.taskHistory(session()).single().legacy_status)
+        repeat(2) { page ->
+            val request = server.takeRequest()
+            assertEquals("GET", request.method)
+            assertEquals("archived", request.requestUrl?.queryParameter("scope"))
+            assertEquals(page.toString(), request.requestUrl?.queryParameter("from"))
+        }
+    }
+
     @Test fun serverFailuresDoNotTurnIntoEmptyTaskLists() = runBlocking {
         enqueue("""{"error":"storage unavailable"}""", 503)
         val error = assertFailsWith<ApiException> { api.tasks(session()) }

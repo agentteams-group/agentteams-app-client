@@ -605,7 +605,7 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
                 }
                 if (catalog != null) {
                     if (!catalog.complete) errors += "部分任务暂未同步"
-                    catalog.tasks.forEach { record ->
+                    catalog.tasks.filterNot { it.task_kind == "history" }.forEach { record ->
                         val key = "${record.team_id}/${record.project_id}/${record.task_id}"
                         merged[key] = record.boardTask(null, null)
                     }
@@ -712,6 +712,8 @@ class AppViewModel(private val vault: SessionVault, internal val api: ApiClient 
         return projection
     }
     suspend fun archiveStatus(room: String) = api.archiveStatus(activeSession(), room)
+    suspend fun taskHistory() = api.taskHistory(activeSession())
+
     suspend fun loadArchived() {
         val s = activeSession()
         archiveLock.lock()

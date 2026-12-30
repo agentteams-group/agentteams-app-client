@@ -199,6 +199,21 @@ public final class APIClient: @unchecked Sendable {
     public func workers(_ s: AccountSession) async throws -> WorkerList { try await controller(WorkerList.self, s, ["workers"]) }
     public func teams(_ s: AccountSession) async throws -> TeamList { try await controller(TeamList.self, s, ["teams"]) }
     public func tasks(_ s: AccountSession) async throws -> TaskIndex { try await controller(TaskIndex.self, s, ["tasks"]) }
+    // Archived project nodes have project-local IDs. Keep them out of live task lookup.
+    public func taskHistory(_ s: AccountSession) async throws -> [TaskRecord] {
+        var result: [TaskRecord] = []
+        var from = 0
+        while true {
+            try Task.checkCancellation()
+            let page = try await controller(TaskIndex.self, s, ["tasks"], query:[
+                "scope":"archived","from":String(from),"limit":"200"
+            ])
+            result += (page.tasks ?? []).filter { $0.task_kind == "history" && $0.task_id == $0.main_task_id }
+            guard page.has_more == true else { return result }
+            guard let next = page.next_from, next > from else { throw APIError.invalidResponse }
+            from = next
+        }
+    }
     private func controller<T: Decodable>(_ type: T.Type, _ s: AccountSession, _ path: [String], query: [String: String] = [:]) async throws -> T {
         try await request(type, server: s.controller, path: ["api", "v1"] + path, token: s.accessToken, query: query)
     }

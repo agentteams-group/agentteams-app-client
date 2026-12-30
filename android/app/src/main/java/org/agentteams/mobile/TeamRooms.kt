@@ -27,6 +27,7 @@ import kotlinx.coroutines.launch
 import org.agentteams.mobile.core.ArchivedRoom
 import org.agentteams.mobile.core.AvatarKey
 import org.agentteams.mobile.core.Team
+import org.agentteams.mobile.core.TaskList
 import org.agentteams.mobile.core.TeamDirectory
 import org.agentteams.mobile.core.directory
 import org.agentteams.mobile.core.deletionTasks
@@ -92,12 +93,26 @@ import org.agentteams.mobile.core.deletionTasks
     }
     if (archiveOpen) ModalBottomSheet(onDismissRequest = { if (!archiveBusy) archiveOpen = false }) {
         val archived = state.archivedRooms
+        var history by remember(state.session?.id) { mutableStateOf<List<TaskList.Record>>(emptyList()) }
+        var failed by remember(state.session?.id) { mutableStateOf(false) }
+        LaunchedEffect(state.session?.id) {
+            try { history = model.taskHistory() }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { failed = true }
+        }
         LazyColumn(contentPadding = PaddingValues(16.dp)) {
             item { SectionTitle("已归档房间") }
             if (archiveBusy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
             result?.let { item { Text(it) } }
             if (!archiveBusy && archived.isEmpty() && archiveError == null) item { Text("暂无已归档房间") }
             archiveError?.let { item { ErrorBanner(it) } }
+            if (failed) item { ErrorBanner("无法读取历史任务") }
+            if (history.isNotEmpty()) item { SectionTitle("历史任务（只读）") }
+            items(history) { row ->
+                ListItem(headlineContent = { Text(row.title) }, supportingContent = {
+                    Text(row.team_id + " · 原状态 " + (row.legacy_status ?: "未知"))
+                })
+            }
             items(archived, key = { it.room_id }) { room ->
                 ArchiveRow(room, state, archiveBusy,
                     open = { title -> archiveOpen = false; model.openRoom(room.room_id, title) },

@@ -84,7 +84,9 @@ object PersistLimits {
     }
 }
 
-@Serializable data class TaskList(val tasks: List<Record> = emptyList(), val complete: Boolean = true) {
+@Serializable data class TaskList(val tasks: List<Record> = emptyList(), val complete: Boolean = true,
+    val next_from: Int? = null, val has_more: Boolean = false) {
+    val history get() = tasks.filter { it.task_kind == "history" && it.main_task_id == it.task_id }
     @Serializable data class Record(
         val task_id: String, val title: String, val status: String, val assigned_to: String = "",
         val project_id: String = "", val team_id: String = "", val main_task_id: String? = null,
@@ -92,7 +94,7 @@ object PersistLimits {
         val room_id: String? = null, val source_room_id: String? = null, val spec: String? = null,
         val created_at: String = "", val run_id: String = "", val revision_of: String? = null,
         val completed_at: String? = null, val cancelled_at: String? = null, val persist: PersistWatch? = null,
-        val workbenches: List<String>? = null,
+        val workbenches: List<String>? = null, val legacy_status: String? = null,
     ) {
         fun boardTask(project: Project?, previous: BoardTask?): BoardTask {
             val room = matrixRoomId(room_id) ?: previous?.executionRoomId
@@ -109,7 +111,7 @@ object PersistLimits {
 }
 
 enum class TaskWorkbench(val key: String, val title: String, private vararg val extensions: String) {
-    DEVELOPMENT("development", "研发", "patch","diff","zip","tar","gz","go","py","rs","swift","kt","java","js","jsx","ts","tsx","html","css","json","yaml","yml","sh","sql"),
+    DEVELOPMENT("development", "研发", "patch","diff","zip","tar","gz","go","py","rs","swift","kt","java","js","jsx","ts","tsx","vue","html","css","json","yaml","yml","sh","sql"),
     PPT("ppt", "PPT 审稿", "ppt","pptx","pdf"),
     VIDEO("video", "视频审片", "mp4","mov","m4v","webm"),
     MUSIC("music", "音乐制作", "mp3","wav","flac","m4a","ogg","aac");
@@ -118,7 +120,7 @@ enum class TaskWorkbench(val key: String, val title: String, private vararg val 
 
     companion object {
         private val hints = mapOf(
-            DEVELOPMENT to Regex("""研发|开发|编程|代码|重构|单元测试|前端|后端|修复.{0,10}(问题|缺陷|故障|报错|崩溃)|\b(bugfix|bug|coding|refactor|implement|github|git|repository|pull request|fix (a |the )?(crash|regression))\b"""),
+            DEVELOPMENT to Regex("""研发|开发|编程|代码|重构|单元测试|前端|后端|修复.{0,10}(问题|缺陷|故障|报错|崩溃)|\b(bugfix|bug|coding|refactor|implement|github|git|repository|pull request|fix (a |the )?(crash|regression))\b|\.(tsx?|jsx?|go|py|rs|java|vue|swift|kt|patch|diff)\b"""),
             PPT to Regex("""ppt|演示稿|演示文稿|幻灯片|slides?|powerpoint"""),
             VIDEO to Regex("""视频|短剧|分镜|成片|剪辑|审片|video|storyboard"""),
             MUSIC to Regex("""音乐|配乐|一首歌|写歌|改歌|歌曲|作曲|编曲|音轨|\b(song|music|soundtrack)\b"""),
@@ -311,6 +313,18 @@ val ChatMessage.videoAttachment: Boolean get() = attachment != null && (
 suspend fun ApiClient.teams(s: AccountSession): List<Team> =
     json.decodeFromString<TeamList>(controller(s, listOf("teams"))).teams
         .sortedWith(compareBy(Collator.getInstance(), Team::title).thenBy(Team::name))
+suspend fun ApiClient.taskHistory(s: AccountSession): List<TaskList.Record> {
+    val result = mutableListOf<TaskList.Record>()
+    var from = 0
+    while (true) {
+        val page = json.decodeFromString<TaskList>(controller(s, listOf("tasks"), mapOf(
+            "scope" to "archived", "limit" to "200", "from" to from.toString())))
+        result += page.history
+        if (!page.has_more) return result
+        from = page.next_from?.takeIf { it > from } ?: error("历史任务分页信息无效")
+    }
+}
+
 suspend fun ApiClient.tasks(s: AccountSession): TaskList = json.decodeFromString(controller(s, listOf("tasks")))
 suspend fun ApiClient.taskMeta(s: AccountSession, task: BoardTask): TaskMetadata =
     json.decodeFromString(controller(s, listOf("tasks", task.taskId, "meta"), task.scope))
