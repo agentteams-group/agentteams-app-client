@@ -81,7 +81,7 @@ class InteractionCardTest {
             compose.setContent {
                 AppTheme {
                     CompositionLocalProvider(LocalImages provides provider) {
-                        Box(Modifier.testTag("portrait")) { Avatar("AgentTeams助手", account = key) }
+                        Box(Modifier.testTag("portrait")) { Avatar("Teami", account = key) }
                     }
                 }
             }
@@ -334,7 +334,7 @@ class InteractionCardTest {
 
     @Test fun conversationReviewRequiresCompleteIndex() {
         val model = offlineModel()
-        val room = RoomDestination("r", "AgentTeams助手", "@manager:s")
+        val room = RoomDestination("r", "Teami", "@manager:s")
         val task = BoardTask("team//proof", "proof", "", "team", "Proof", "", "in_progress", "tester", "r", null, sourceRoomId = "r")
         val child = task.copy(id = "team//sample", taskId = "sample", title = "Sample", status = "completed", parentTaskId = "proof")
         val done = task.copy(id = "team//done", taskId = "done", title = "Delivered", status = "completed")
@@ -359,7 +359,7 @@ class InteractionCardTest {
 
     @Test fun assistantIdentityKeepsActionsWhileSleeping() {
         val model = offlineModel()
-        val room = RoomDestination("r", "AgentTeams助手", "@manager:s")
+        val room = RoomDestination("r", "Teami", "@manager:s")
         val manager = Assistant("default", phase = "Running", matrixUserID = "@manager:s", roomID = room.id, agentStatus = "running")
         // Only current-room activity animates the portrait. Global activity may belong to another chat.
         val activeRoom = ChatRoom(room.id, typingUntil = mapOf("@manager:s" to System.currentTimeMillis() + 60_000))
@@ -392,22 +392,22 @@ class InteractionCardTest {
         assertFalse(avatarChanges())
         compose.runOnIdle { sleeping = false }
         compose.onNodeWithText(room.name).performClick()
-        compose.onNodeWithText("平台助手").assertIsDisplayed()
+        compose.onNodeWithText("AgentTeams 平台助手").assertIsDisplayed()
         compose.onNodeWithText("部署小队").assertDoesNotExist()
         compose.onNodeWithText("提醒设置").assertIsDisplayed()
         compose.runOnIdle { sleeping = true }
-        compose.onNodeWithText("平台助手 · 助手休眠中").assertIsDisplayed()
+        compose.onNodeWithText("AgentTeams 平台助手 · 助手休眠中").assertIsDisplayed()
         compose.onNodeWithText("部署小队").assertDoesNotExist()
         compose.onNodeWithText("提醒设置").assertIsDisplayed()
         compose.runOnIdle { sleeping = false }
-        compose.onNodeWithText("平台助手").assertIsDisplayed()
+        compose.onNodeWithText("AgentTeams 平台助手").assertIsDisplayed()
         compose.onNodeWithText("助手不在线", substring = true).assertDoesNotExist()
         compose.onNodeWithText("助手休眠中", substring = true).assertDoesNotExist()
     }
 
     @Test fun typingKeepsLatestAssistantReplyVisible() {
         val model = offlineModel()
-        val destination = RoomDestination("r", "AgentTeams助手", "@manager:s")
+        val destination = RoomDestination("r", "Teami", "@manager:s")
         val messages = (1..245).map { i ->
             MatrixEvent("m.room.message", buildJsonObject {
                 put("msgtype", "m.text")

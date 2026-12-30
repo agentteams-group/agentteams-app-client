@@ -5,6 +5,10 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 class SpokenNavigationTest {
+    @Test fun opensTeami() {
+        assertEquals(NavigationAction("open_assistant", "Teami"), localNavigation("打开 Teami"))
+    }
+
     @Test fun globalSearchPreservesIdentifiers() {
         for (term in listOf("q132-device81", "Report_01.txt", "release 1.3.2")) {
             assertEquals(NavigationAction("locate", term, "all_messages"), localNavigation("请帮我全局搜索 $term。"))

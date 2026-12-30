@@ -188,7 +188,7 @@ fun localNavigation(text: String): NavigationAction? {
         "会话任务", "当前会话任务", "本会话任务", "这个会话的任务" -> NavigationAction("open_page", "chat_tasks")
         "任务", "任务首页", "任务看板", "任务列表", "任务动态", "opentaskboard" -> NavigationAction("open_task_board")
         "产物", "产物页面", "产物界面", "我的产物", "产物列表", "openartifacts" -> NavigationAction("open_artifacts")
-        "agentteams助手", "平台助手" -> NavigationAction("open_assistant", "AgentTeams助手")
+        "teami" -> NavigationAction("open_assistant", "Teami")
         "进行中的任务", "进行中任务" -> NavigationAction("filter_tasks", scope = "active")
         "哪些任务卡住了", "受阻任务" -> NavigationAction("filter_tasks", scope = "blocked")
         "哪些任务待验收", "待验收任务" -> NavigationAction("filter_tasks", scope = "review")

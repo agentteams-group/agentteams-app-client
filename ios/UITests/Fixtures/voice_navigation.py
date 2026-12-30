@@ -26,7 +26,7 @@ def room_state(name, assistant):
 
 
 STATE = room_state('End Team助手', ASSISTANT)
-PLATFORM_STATE = room_state('AgentTeams 助手', PLATFORM_USER)
+PLATFORM_STATE = room_state('Teami', PLATFORM_USER)
 TEAM_STATE = room_state('End Team', ASSISTANT)
 WELCOME = {
     'type': 'm.room.message', 'event_id': '$qa-welcome', 'sender': ASSISTANT,
@@ -36,7 +36,7 @@ WELCOME = {
 }
 PLATFORM_WELCOME = WELCOME | {
     'event_id': '$qa-platform-welcome', 'sender': PLATFORM_USER,
-    'content': {'msgtype': 'm.text', 'body': '你好，我是 AgentTeams 助手。'},
+    'content': {'msgtype': 'm.text', 'body': '你好，我是 Teami。'},
 }
 PLATFORM_FILE = PLATFORM_WELCOME | {
     'event_id': '$qa-platform-file',

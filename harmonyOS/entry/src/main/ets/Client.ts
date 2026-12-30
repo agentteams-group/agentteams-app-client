@@ -289,7 +289,7 @@ export class Client {
     for (const m of managers) {
       for (const room of [m.roomID, m.leaderDMRoomID]) {
         if (!teamList.some(t => t.leaderName === m.name || t.leaderDMRoomID === room)) {
-          add(room, m.matrixUserID, m.name === 'default' ? 'Manager' : m.name)
+          add(room, m.matrixUserID, 'Teami')
         }
       }
     }

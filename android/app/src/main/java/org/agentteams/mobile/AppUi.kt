@@ -709,7 +709,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
             }
         }
         if (rooms.isEmpty()) item { EmptyRow(if (state.loading || state.matrix.nextBatch == null) "正在同步会话…" else "暂无可访问的助手。团队群聊可从我的团队进入。") }
-        rooms.groupBy { dest -> if (state.teams.any { it.leaderDMRoomID == dest.id }) "团队助手" else "平台助手" }
+        rooms.groupBy { dest -> if (state.teams.any { it.leaderDMRoomID == dest.id }) "团队助手" else "AgentTeams 平台助手" }
             .forEach { (section, conversations) ->
                 item { SectionTitle(section) }
                 items(conversations, key = { it.id }) { destination ->

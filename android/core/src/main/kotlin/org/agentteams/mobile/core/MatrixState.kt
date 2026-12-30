@@ -311,6 +311,11 @@ data class ChatRoom(
         return power >= required
     }
 
+    fun displayingTeami(managerID: String?): ChatRoom {
+        if (managerID == null || managerID !in members || members[managerID] == "Teami") return this
+        return copy(members = members + (managerID to "Teami"))
+    }
+
     fun withHistory(from: String, page: MessagePage): ChatRoom {
         if (from != previousBatch) return this
         val merged = events.toMutableMap()

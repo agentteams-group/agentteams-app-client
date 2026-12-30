@@ -538,8 +538,8 @@ public struct RootView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     if index == 0 {
                         let rooms = store.assistantRooms
-                        ForEach(["平台助手", "团队助手"], id: \.self) { title in
-                            let group = rooms.filter { ($0.team == nil) == (title == "平台助手") }
+                        ForEach(["AgentTeams 平台助手", "团队助手"], id: \.self) { title in
+                            let group = rooms.filter { ($0.team == nil) == (title == "AgentTeams 平台助手") }
                             if !group.isEmpty {
                                 section(title)
                                     .padding(.top, group.first?.id == rooms.first?.id ? 0 : 8)

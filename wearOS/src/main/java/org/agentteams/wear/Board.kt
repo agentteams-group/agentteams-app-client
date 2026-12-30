@@ -49,7 +49,7 @@ fun assemble(state: MatrixState, user: String, profile: Profile, managers: List<
     if (profile.isPlatformAdmin) for (m in managers) {
         if (teams.any { it.leaderName == m.name }) continue
         for (id in listOf(m.roomID, m.leaderDMRoomID)) if (teams.none { it.leaderDMRoomID == id }) {
-            add(id, if (m.name == "default") "Manager" else m.name, m.matrixUserID)
+            add(id, "Teami", m.matrixUserID)
         }
     }
     for (team in teams) if (team.isAdmin(profile, user)) {
@@ -61,7 +61,10 @@ fun assemble(state: MatrixState, user: String, profile: Profile, managers: List<
         val direct = routes.find { it.room == room.id }
         if (room.id in archived || room.encrypted || user !in room.members || !room.canSend(user) ||
             (room.id in reserved && direct == null)) continue
-        fun route(sender: String) = Route(room.id, direct?.name ?: agents[sender]?.name ?: room.members[sender] ?: sender, sender)
+        fun route(sender: String): Route {
+            val name = if (managers.firstOrNull()?.matrixUserID == sender) "Teami" else agents[sender]?.name
+            return Route(room.id, direct?.name ?: name ?: room.members[sender] ?: sender, sender)
+        }
         val reminders = room.reminders(user).map { it.id }.toSet()
         val mention = room.unreadMentions(user).lastOrNull()?.id
         for (m in room.messages.asReversed()) {

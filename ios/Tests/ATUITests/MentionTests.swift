@@ -4,6 +4,21 @@ import Testing
 @testable import ATUI
 
 struct MentionTests {
+    @Test(arguments:["@manager:s","@teami:s"])
+    func teamiMentionRetainsIdentityWhenEditing(_ id: String) {
+        var chat = room
+        chat.members[id] = "Manager"
+        chat = chat.displayingTeami(id)
+        let message = ChatMessage(id:"$edit",sender:"@me:s",timestamp:1,body:"@Teami hi",
+            content:["m.mentions":.object(["user_ids":.array([.string(id)])])])
+        var draft = Draft()
+        draft.beginEditing(message,in:chat,user:"@me:s")
+        #expect(draft.text == "@Teami hi")
+        #expect(draft.targets == [id])
+        let mentions = MessageMentions(members:chat.members,explicit:[id])
+        #expect(String(mentions.render(AttributedString(id)).characters) == "@Teami")
+    }
+
     @Test func inlineNamesHideTheServerButKeepTheExactMember() throws {
         var chat = room
         let id = "@debate-pro:matrix-local.agentteams.io:18080"

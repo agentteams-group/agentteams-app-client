@@ -479,7 +479,7 @@ struct RoomList: View {
                     }
                     let filtered = listed.filter { store.search.isEmpty || $0.title.localizedCaseInsensitiveContains(store.search) }
                     let groups = Dictionary(grouping:filtered) { $0.subtitle.components(separatedBy:" · ").first ?? "协作房间" }
-                    ForEach(["平台助手","团队助手","团队群聊"],id:\.self) { group in
+                    ForEach(["AgentTeams 平台助手","团队助手","团队群聊"],id:\.self) { group in
                         if let items = groups[group] {
                             Text(group).font(.system(size:12)).foregroundStyle(Color.muted).padding(.horizontal,8).padding(.top,9)
                             ForEach(items) { item in
