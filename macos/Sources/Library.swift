@@ -710,9 +710,9 @@ struct FilePreview: View {
         data = Data("# 知识库验收报告\n\n检查范围包含 5 个项目。目录与链接已通过抽查，权限与发布策略等待确认。\n\n**下一步**\n\n1. 核对发布人权限\n2. 确认首批开放范围".utf8)
         return
         #else
-        guard !file.tooLargeToPreview else { failure = "文件超过 32 MB 预览上限，可直接下载。"; return }
+        guard !file.tooLargeToPreview else { failure = "文件超过 \(file.previewByteLimit / 1048576) MB 预览上限，可直接下载。"; return }
         do {
-            let bytes = try await file.read(login,limit:WorkFile.previewLimit)
+            let bytes = try await file.read(login,limit:file.previewByteLimit)
             try Task.checkCancellation()
             guard login.account.id == store.session?.id else { return }
             if file.movie {
@@ -730,7 +730,7 @@ struct FilePreview: View {
             data = bytes
         } catch APIError.http(403,_) { failure = "当前账号无权读取这个文件。" }
         catch APIError.http(404,_) { failure = "文件已移除或当前版本不可用。"; retryPreview = true }
-        catch CocoaError.fileReadTooLarge { failure = "文件超过 32 MB 预览上限，可直接下载。" }
+        catch CocoaError.fileReadTooLarge { failure = "文件超过 \(file.previewByteLimit / 1048576) MB 预览上限，可直接下载。" }
         catch CocoaError.fileReadCorruptFile { failure = "系统无法解析此演示文稿，请下载原文件。" }
         catch { failure = error.localizedDescription; retryPreview = true }
         #endif

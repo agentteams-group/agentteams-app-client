@@ -175,7 +175,7 @@ private struct MusicPlayer: View {
             guard !file.tooLargeToPreview else { error = "超过预览上限，请从文件操作下载。"; return }
             guard let login = store.signed else { error = "请重新登录。"; return }
             do {
-                let bytes = try await file.read(login,limit:WorkFile.previewLimit)
+                let bytes = try await file.read(login,limit:file.previewByteLimit)
                 try Task.checkCancellation()
                 guard store.session?.id == login.account.id else { return }
                 let audio = try AVAudioPlayer(data:bytes)

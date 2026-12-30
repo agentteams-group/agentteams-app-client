@@ -1711,6 +1711,9 @@ internal class ChatThumbnails {
                 Text(warning.name, style = MaterialTheme.typography.labelMedium)
                 if (trusted == null) Text("无法核对所属任务，请前往产物列表确认。", style = MaterialTheme.typography.bodySmall)
                 else {
+                    if (!warning.sensitive && isAudioFile(warning.name) && (warning.size ?: 0L) in 0L..(64L shl 20)) {
+                        ChatAudio({ model.taskCover(trusted, warning) }) { model.openRoomTask(trusted.id) }
+                    }
                     if (warning.sensitive) Text("可能含有敏感信息，请确认后下载。", style = MaterialTheme.typography.bodySmall)
                     Text(trusted.title, maxLines = 2, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
