@@ -764,7 +764,7 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                 val online = agent?.phase == "Running" && agent.state !in setOf("Stopped", "Sleeping")
                 var actions by remember(destination.id) { mutableStateOf(false) }
                 val role = state.teams.firstOrNull { it.leaderDMRoomID == destination.id }
-                    ?.let { "团队助手 · ${it.title}" } ?: "平台助手"
+                    ?.let { "团队助手 · ${it.title}" } ?: "AgentTeams 平台助手"
                 val resumed = LocalLifecycleOwner.current.lifecycle.currentStateAsState().value == Lifecycle.State.RESUMED
                 val pending = remember(timeline, state.submitted, assistantPeer, state.session?.userId) {
                     val user = state.session?.userId.orEmpty()
@@ -1177,7 +1177,7 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                     (team?.admin?.matrixUserID ?: team?.admin?.matrixUserId) == id -> "管理员"
                     id == state.session?.userId && team?.isAdmin(state.profile, id) == true -> "管理员"
                     agent == null -> "成员"
-                    agent in state.managers -> "Manager"
+                    agent in state.managers -> "AgentTeams 平台助手"
                     state.teams.any { it.leaderName == agent.name } -> "Leader"
                     else -> "Worker"
                 }

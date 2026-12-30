@@ -464,10 +464,10 @@ struct QueuedDraft: Identifiable {
         for manager in managers {
             let name = manager.text("name")
             guard !teams.contains(where: { $0.text("leaderName") == name }) else { continue }
-            let title = managers.count > 1 ? "平台助手 · \(name)" : "AgentTeams 助手"
-            for id in [manager.text("roomID"),manager.text("leaderDMRoomID")] { add(id, title, "平台助手", true) }
+            let title = "Teami"
+            for id in [manager.text("roomID"),manager.text("leaderDMRoomID")] { add(id, title, "AgentTeams 平台助手", true) }
             if let id = matrix.directRooms[manager.text("matrixUserID")]?.first(where:{matrix.rooms[$0] != nil}) {
-                add(id, title, "平台助手", true)
+                add(id, title, "AgentTeams 平台助手", true)
             }
         }
         for team in teams {

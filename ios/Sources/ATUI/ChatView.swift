@@ -278,7 +278,7 @@ struct ChatView: View {
                         store.allAssistants.first { $0.matrixUserID == target }
                     }
                     let online = agent?.isOnline
-                    let role = identity?.team.map { "团队助手 · " + $0 } ?? "平台助手"
+                    let role = identity?.team.map { "团队助手 · " + $0 } ?? "AgentTeams 平台助手"
                     AssistantIdentity(store:store,roomID:destination.id,parentID:destination.parentID,name:displayTitle,role:destination.parentID == nil ? role : identity?.name ?? role,online:online) {
                         assistantActions = true
                     }.popover(isPresented:$assistantActions) {
@@ -300,7 +300,7 @@ struct ChatView: View {
                             }
                     }
                 } else {
-                    let role = destination.target == nil ? "\(room?.members.count ?? 0) 位成员" : destination.team.map { "团队助手 · " + $0 } ?? "平台助手"
+                    let role = destination.target == nil ? "\(room?.members.count ?? 0) 位成员" : destination.team.map { "团队助手 · " + $0 } ?? "AgentTeams 平台助手"
                     HStack(spacing: 8) {
                         Avatar(store: store, roomID: destination.id, side: 30)
                         VStack(alignment: .leading, spacing: 1) {

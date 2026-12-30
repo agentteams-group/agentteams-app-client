@@ -67,8 +67,7 @@ extension Workspace {
             let visible = conversations.filter { !assistant || $0.assistant }
             let matches = name.isEmpty && !assistant ? visible.filter { $0.id == selected } :
                 VoiceNavigationAction.matches(name, in: visible) { row in
-                    [row.title, row.id] + (row.assistant ? [row.title.replacingOccurrences(of:"助手",with:""),
-                        row.subtitle == "平台助手" ? "AgentTeams助手" : ""] : [])
+                    [row.title, row.id] + (row.assistant ? [row.title.replacingOccurrences(of:"助手",with:"")] : [])
                 }
             return matches.map { MacChoice($0.title + " · " + $0.id, .room(.init(room:$0.id, panel:panel, search:query))) }
         }

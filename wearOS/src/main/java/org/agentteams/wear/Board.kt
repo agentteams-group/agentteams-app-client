@@ -49,7 +49,7 @@ fun assemble(state: MatrixState, user: String, profile: Profile, managers: List<
     if (profile.isPlatformAdmin) for (m in managers) {
         if (teams.any { it.leaderName == m.name }) continue
         for (id in listOf(m.roomID, m.leaderDMRoomID)) if (teams.none { it.leaderDMRoomID == id }) {
-            add(id, if (m.name == "default") "Manager" else m.name, m.matrixUserID)
+            add(id, "Teami", m.matrixUserID)
         }
     }
     for (team in teams) if (team.isAdmin(profile, user)) {

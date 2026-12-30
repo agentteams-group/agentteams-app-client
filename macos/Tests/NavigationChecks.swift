@@ -61,7 +61,7 @@ private final class NavigationEndpoint: URLProtocol {
     let hidden = try store.navigationChoices(.init(action:.openAssistant,target:"设计"))
     precondition(hidden.isEmpty)
     store.profile = try JSONDecoder().decode(Profile.self,from:Data(#"{"name":"admin","permissionLevel":1}"#.utf8))
-    try await say("打开 Agent Teams 助手")
+    try await say("打开 Teami")
     precondition(store.selected == "!bot:s" && store.section == .assistant)
     try await say("切换会话")
     precondition(store.voiceTopicParent?.id == "!bot:s")

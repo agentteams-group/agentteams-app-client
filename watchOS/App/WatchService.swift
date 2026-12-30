@@ -40,7 +40,7 @@ extension Board {
             for manager in managers where !teams.contains(where: { $0.leaderName == manager.name }) {
                 for id in [manager.roomID, manager.leaderDMRoomID].compactMap({ $0 })
                 where !teams.contains(where: { $0.leaderDMRoomID == id }) {
-                    add(id, manager.name == "default" ? "Manager" : manager.name, manager.matrixUserID)
+                    add(id, "Teami", manager.matrixUserID)
                 }
             }
         }

@@ -60,7 +60,7 @@ struct RoomInfo: View {
     func role(_ id: String) -> String {
         if let agent = (store.managers + store.workers).first(where:{ $0.text("matrixUserID") == id }) {
             if store.teams.contains(where:{ $0.text("leaderName") == agent.text("name") }) { return "团队助手" }
-            return store.managers.contains(where:{ $0.text("matrixUserID") == id }) ? "平台助手" : "Worker"
+            return store.managers.contains(where:{ $0.text("matrixUserID") == id }) ? "AgentTeams 平台助手" : "Worker"
         }
         let account = id == store.user ? store.profile?.name : store.humans.first(where:{ $0.text("matrixUserID") == id })?["name"]?.string
         if store.teams.contains(where:{

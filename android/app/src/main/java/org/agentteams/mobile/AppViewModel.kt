@@ -145,7 +145,7 @@ data class AppState(
             val id = manager.roomID.takeIf { it in matrix.rooms }
                 ?: matrix.directRooms[manager.matrixUserID]?.firstOrNull { it in matrix.rooms && topicParent(it) == null } ?: return@mapNotNull null
             RoomDestination(id,
-                if (managers.size == 1) "AgentTeams助手" else "AgentTeams助手 · ${manager.name}", manager.matrixUserID)
+                "Teami", manager.matrixUserID)
         }
         val leaders = teams.mapNotNull { team ->
             if (!team.isAdmin(profile, session?.userId) || team.leaderDMRoomID !in matrix.rooms) null
