@@ -48,8 +48,6 @@ struct ChatView: View {
     @State private var voiceSearchRevision = UUID()
     @State private var assistantActions = false
     @State private var assistantSettings = false
-    @State private var squadSent = false
-    @State private var squadTemplates = [SquadTemplate]()
     @State private var searchTarget: String?
     @State private var searchSummary: (event:String,step:String)?
     @State private var pendingToolJump = false
@@ -86,12 +84,6 @@ struct ChatView: View {
         return ManagerChatContext(session:session,room:room.id,manager:target,api:store.api) {
             store.session?.id == session.id && store.secureInputManager(current) == target
         }
-    }
-
-    // Squad deployment keeps its original default Manager entry point.
-    private var managerInput: ManagerChatContext? {
-        guard store.managers.contains(where:{ $0.name == "default" && $0.roomID == destination.id }) else { return nil }
-        return secureInput
     }
 
     private var displayTitle: String {
@@ -174,10 +166,6 @@ struct ChatView: View {
     private var timelineContent: some View {
         VStack(spacing: 0) {
             SyncFailure(store:store)
-            if squadSent, managerInput != nil {
-                Text("部署请求已发送，等待 Manager 回报结果。").font(.footnote).foregroundStyle(Color.muted)
-                    .frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,12)
-            }
             if !store.reconnecting, let error = roomError {
                 HStack {
                     ErrorBanner(text: error)
@@ -282,7 +270,6 @@ struct ChatView: View {
                 Color.clear.frame(height:24).allowsHitTesting(false)
             }
         }
-        .managerSquadCatalog(managerInput,templates:$squadTemplates,sent:$squadSent)
         .toolbar {
             ToolbarItem(placement: .principal) {
                 if isAssistant && !searching {
@@ -300,10 +287,6 @@ struct ChatView: View {
                             Text(agent?.isSleeping == true ? role + " · 助手休眠中" : (online == false ? role + " · 助手不在线" : role))
                                 .font(.meta).foregroundStyle(Color.muted).padding(.vertical,8)
                             Divider()
-                            if let managerInput {
-                                ManagerSquadEntry(context:managerInput,templates:$squadTemplates,sent:$squadSent).id(managerInput.key)
-                                Divider()
-                            }
                             Button { assistantSettings = true } label: {
                                 Label("提醒设置",systemImage:"wrench").frame(minHeight:44)
                             }

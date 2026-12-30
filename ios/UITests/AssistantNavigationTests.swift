@@ -712,7 +712,7 @@ final class AssistantNavigationTests: XCTestCase {
             XCTAssertTrue(app.staticTexts[online ? role : role + " · 助手休眠中"].waitForExistence(timeout:4))
             XCTAssertTrue(app.buttons["提醒设置"].exists)
             if online {
-                XCTAssertTrue(app.buttons["chat.squads.menu"].waitForExistence(timeout:5))
+                XCTAssertFalse(app.buttons["chat.squads.menu"].exists)
                 app.terminate()
                 app.launch()
             } else {
@@ -958,21 +958,9 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(identity.waitForExistence(timeout:10))
         XCTAssertFalse(menu.exists)
         identity.tap()
-        let template = app.buttons["部署开发小队"]
-        let version = app.staticTexts.containing(NSPredicate(format:"label BEGINSWITH %@", "清单版本")).firstMatch
-        XCTAssertTrue(menu.waitForExistence(timeout:12))
-        XCTAssertFalse(template.exists)
-        XCTAssertFalse(version.exists)
-        menu.tap()
-        XCTAssertTrue(template.waitForExistence(timeout:6))
-        XCTAssertFalse(version.exists)
-        capture("squad-menu-ios")
-        template.tap()
-        XCTAssertTrue(version.waitForExistence(timeout:6))
-        capture("squad-form-ios")
-        app.buttons["关闭"].tap()
-        XCTAssertTrue(menu.waitForExistence(timeout:6))
-        XCTAssertFalse(template.exists)
+        XCTAssertTrue(app.buttons["提醒设置"].waitForExistence(timeout:5))
+        XCTAssertFalse(menu.exists)
+        XCTAssertFalse(app.buttons["部署开发小队"].exists)
         app.coordinate(withNormalizedOffset:CGVector(dx:0.05,dy:0.55)).tap()
 
         let secure = app.secureTextFields["API Key"]
@@ -1709,7 +1697,7 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertFalse(squads.exists)
         avatar.tap()
         XCTAssertTrue(app.buttons["提醒设置"].waitForExistence(timeout:5))
-        XCTAssertTrue(squads.waitForExistence(timeout:10))
+        XCTAssertFalse(squads.exists)
         capture("identity-actions")
     }
 

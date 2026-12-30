@@ -8,18 +8,12 @@ import android.widget.EditText
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.GroupAdd
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
@@ -39,7 +33,6 @@ import kotlinx.coroutines.launch
 import org.agentteams.mobile.core.*
 import java.time.Duration
 import java.time.Instant
-import java.util.UUID
 
 internal data class ManagerInputContext(val session: AccountSession, val room: String, val manager: String)
 
@@ -53,178 +46,6 @@ internal fun AppState.managerInput(room: String): ManagerInputContext? {
 }
 private fun AppViewModel.active(context: ManagerInputContext): Boolean =
     state.value.let { it.selectedRoom?.id == context.room && it.managerInput(context.room) == context }
-
-private class SquadDeploymentDraft(val template: SquadTemplate) {
-    var name by mutableStateOf(template.name)
-    var repository by mutableStateOf("")
-    var selectedModel by mutableStateOf("")
-    var request = UUID.randomUUID()
-    var error by mutableStateOf<String?>(null)
-    var uncertain by mutableStateOf(false)
-
-    fun edited() {
-        request = UUID.randomUUID()
-        error = null
-        uncertain = false
-    }
-}
-
-@Composable
-internal fun ManagerSquadEntry(context: ManagerInputContext, model: AppViewModel, onSent: (Boolean) -> Unit) {
-    var templates by remember(context) { mutableStateOf(emptyList<SquadTemplate>()) }
-    var draft by remember(context) { mutableStateOf<SquadDeploymentDraft?>(null) }
-    var showingForm by remember(context) { mutableStateOf(false) }
-    fun open(template: SquadTemplate) {
-        if (draft?.template !== template) draft = SquadDeploymentDraft(template)
-        onSent(false)
-        showingForm = true
-    }
-    var expanded by remember(context) { mutableStateOf(false) }
-    var attempt by remember(context) { mutableIntStateOf(0) }
-    var loading by remember(context) { mutableStateOf(true) }
-    LaunchedEffect(context, attempt) {
-        loading = true
-        templates = SquadCatalog.load()
-        loading = false
-    }
-    Box {
-        DropdownMenuItem(text = { Text("部署小队") }, onClick = { expanded = true },
-            leadingIcon = { Icon(Icons.Outlined.GroupAdd,null,Modifier.size(19.dp)) })
-        DropdownMenu(expanded,onDismissRequest = { expanded = false }) {
-            if (templates.isEmpty()) {
-                DropdownMenuItem(text = { Text(if (loading) "正在加载…" else "重新加载小队模板") },
-                    enabled = !loading, onClick = { attempt++ })
-            }
-            templates.forEach { template ->
-                DropdownMenuItem(text = { Text(template.title) },onClick = { expanded = false; open(template) })
-            }
-        }
-    }
-    if (showingForm) draft?.let {
-        SquadDeploymentForm(it,context,model,close = { showingForm = false },sent = {
-            showingForm = false
-            draft = null
-            onSent(true)
-        })
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun SquadDeploymentForm(
-    draft: SquadDeploymentDraft, context: ManagerInputContext, model: AppViewModel, close: () -> Unit, sent: () -> Unit,
-) {
-    val template = draft.template
-    var busy by remember(template) { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = {
-        !busy || it != SheetValue.Hidden
-    })
-    val theme = MaterialTheme.colorScheme
-    val typography = MaterialTheme.typography
-    ModalBottomSheet(onDismissRequest = { if (!busy) close() },sheetState = sheet,containerColor = theme.surface) {
-        Column(Modifier.fillMaxWidth().imePadding()) {
-            Column(
-                Modifier.weight(1f,fill = false).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text(template.title,style = typography.headlineSmall)
-                    Text(template.description,color = theme.onSurfaceVariant,style = typography.bodyMedium)
-                    Text("清单版本 ${template.version}",color = theme.onSurfaceVariant,style = typography.bodySmall)
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    for (field in template.fields) {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(field.label,style = typography.titleSmall)
-                            if (field.options.isNotEmpty()) {
-                                var expanded by remember { mutableStateOf(false) }
-                                Box {
-                                    Action(draft.selectedModel.ifEmpty { "当前集群默认模型" } + " ⌄",enabled = !busy) { expanded = true }
-                                    DropdownMenu(expanded,onDismissRequest = { expanded = false }) {
-                                        (listOf("") + field.options).forEach { option ->
-                                            DropdownMenuItem(text = { Text(option.ifEmpty { "当前集群默认模型" }) },onClick = {
-                                                if (option != draft.selectedModel) { draft.selectedModel = option; draft.edited() }
-                                                expanded = false
-                                            })
-                                        }
-                                    }
-                                }
-                            } else {
-                                val value = when (field.key) { "name" -> draft.name; "repository" -> draft.repository; else -> draft.selectedModel }
-                                val placeholder = when (field.key) { "name" -> "输入小队标识"; "repository" -> "owner/repo"; else -> "当前集群默认模型" }
-                                BasicTextField(value,onValueChange = {
-                                    when (field.key) { "name" -> draft.name = it; "repository" -> draft.repository = it; else -> draft.selectedModel = it }
-                                    draft.edited()
-                                },enabled = !busy,singleLine = true,textStyle = typography.titleSmall.copy(color = theme.onSurface),
-                                    cursorBrush = SolidColor(theme.onSurface),modifier = Modifier.fillMaxWidth().semantics { contentDescription = field.label },
-                                    decorationBox = { inner ->
-                                        Box(Modifier.fillMaxWidth().heightIn(min = 38.dp).background(theme.surfaceVariant,RoundedCornerShape(8.dp))
-                                            .padding(horizontal = 10.dp,vertical = 8.dp),contentAlignment = Alignment.CenterStart) {
-                                            if (value.isEmpty()) Text(placeholder,color = theme.onSurfaceVariant,style = typography.titleSmall)
-                                            inner()
-                                        }
-                                    })
-                            }
-                        }
-                    }
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("将部署的角色 · Codex",style = typography.titleSmall)
-                    OutlinedCard(shape = RoundedCornerShape(12.dp),colors = CardDefaults.outlinedCardColors(containerColor = theme.surface),
-                        border = androidx.compose.foundation.BorderStroke(1.dp,theme.outlineVariant)) {
-                        template.agents.forEachIndexed { index, agent ->
-                            if (index > 0) HorizontalDivider(Modifier.padding(start = 12.dp),color = theme.outlineVariant)
-                            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp,vertical = 7.dp)) {
-                                Text(agent.title,style = typography.titleSmall)
-                                Text("${draft.name}-${agent.role} · ${agent.skill}",color = theme.onSurfaceVariant,style = typography.bodySmall)
-                            }
-                        }
-                    }
-                }
-                Row(
-                    Modifier.fillMaxWidth().background(theme.surfaceVariant,RoundedCornerShape(10.dp)).padding(10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                ) {
-                    Icon(Icons.Outlined.Lock,null,Modifier.size(16.dp),tint = theme.onSurfaceVariant)
-                    Text(if (template.development)
-                        "为本队四个 Worker 启用工具自动审批。需要 GitHub 授权时，Manager 会在私聊发来安全输入卡片。"
-                        else "沿用部署的默认工具审批策略。",
-                        color = theme.onSurfaceVariant,style = typography.bodySmall)
-                }
-                draft.error?.let { Text(it,color = theme.error) }
-                Spacer(Modifier.height(2.dp))
-            }
-            HorizontalDivider(color = theme.outlineVariant)
-            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp),horizontalArrangement = Arrangement.spacedBy(8.dp,Alignment.End),
-                verticalAlignment = Alignment.CenterVertically) {
-                Action("关闭",enabled = !busy,click = close)
-                Action(if (busy) "发送中…" else if (draft.uncertain) "以同一请求重试" else template.submitLabel,enabled = !busy,primary = true) action@{
-                    if (busy || !model.active(context)) return@action
-                    val id = draft.request
-                    val prompt = try { template.deploymentPrompt(draft.name,draft.repository,draft.selectedModel,id) }
-                        catch (_: IllegalArgumentException) { draft.error = "请检查小队标识、仓库格式和模型。"; return@action }
-                    busy = true
-                    draft.error = null
-                    scope.launch {
-                        try {
-                            model.api.deploySquad(context.session,context.room,context.manager,prompt,id.toString())
-                            if (model.active(context)) sent()
-                        } catch (cancelled: CancellationException) { throw cancelled }
-                        catch (failure: Exception) {
-                            if (failure is ApiException && failure.status in listOf(401,403)) {
-                                draft.error = "默认 Manager 未就绪、会话已失效或当前账号无权发送。"
-                            } else {
-                                draft.uncertain = true
-                                draft.error = "发送结果未确认。请先查看私聊，再用同一请求重试。"
-                            }
-                        } finally { busy = false }
-                    }
-                }
-            }
-        }
-    }
-}
 
 @Composable
 internal fun ManagerSecureInputCard(context: ManagerInputContext, marker: SecureInputMarker, model: AppViewModel) {

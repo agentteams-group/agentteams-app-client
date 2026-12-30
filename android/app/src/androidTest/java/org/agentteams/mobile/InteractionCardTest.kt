@@ -393,11 +393,11 @@ class InteractionCardTest {
         compose.runOnIdle { sleeping = false }
         compose.onNodeWithText(room.name).performClick()
         compose.onNodeWithText("平台助手").assertIsDisplayed()
-        compose.waitUntil(5000) { compose.onAllNodesWithText("部署小队").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("部署小队").assertDoesNotExist()
         compose.onNodeWithText("提醒设置").assertIsDisplayed()
         compose.runOnIdle { sleeping = true }
         compose.onNodeWithText("平台助手 · 助手休眠中").assertIsDisplayed()
-        compose.onNodeWithText("部署小队").assertIsDisplayed()
+        compose.onNodeWithText("部署小队").assertDoesNotExist()
         compose.onNodeWithText("提醒设置").assertIsDisplayed()
         compose.runOnIdle { sleeping = false }
         compose.onNodeWithText("平台助手").assertIsDisplayed()
