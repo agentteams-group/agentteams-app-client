@@ -764,7 +764,7 @@ struct Timeline: View {
                 if TaskWorkspaceKind.audioTypes.contains(media.type), !media.sensitive, !media.tooLargeToPreview,
                    let login = store.signed {
                     InlineAudio {
-                        let data = try await media.read(login,limit:WorkFile.previewLimit)
+                        let data = try await media.read(login,limit:media.previewByteLimit)
                         guard store.session?.id == login.account.id else { return nil }
                         return try FileDownload(previewing:data,name:media.name)
                     }.id(media.id).id(login.account.id)

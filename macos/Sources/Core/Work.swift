@@ -144,7 +144,8 @@ struct WorkFile: Identifiable {
         }
     }
     static let previewLimit = 32 * 1024 * 1024
-    var tooLargeToPreview: Bool { size > Self.previewLimit }
+    var previewByteLimit: Int { TaskWorkspaceKind.audioTypes.contains(type) ? 64 * 1024 * 1024 : Self.previewLimit }
+    var tooLargeToPreview: Bool { size > previewByteLimit }
 
     func copyTarget(owner:String,team:String,prefix:String) throws -> WorkFile {
         let safe = displayName.replacingOccurrences(of:"[<>:\"/\\\\|?*\\x00-\\x1f\\x7f]",with:"_",options:.regularExpression)
