@@ -61,7 +61,10 @@ fun assemble(state: MatrixState, user: String, profile: Profile, managers: List<
         val direct = routes.find { it.room == room.id }
         if (room.id in archived || room.encrypted || user !in room.members || !room.canSend(user) ||
             (room.id in reserved && direct == null)) continue
-        fun route(sender: String) = Route(room.id, direct?.name ?: agents[sender]?.name ?: room.members[sender] ?: sender, sender)
+        fun route(sender: String): Route {
+            val name = if (managers.firstOrNull()?.matrixUserID == sender) "Teami" else agents[sender]?.name
+            return Route(room.id, direct?.name ?: name ?: room.members[sender] ?: sender, sender)
+        }
         val reminders = room.reminders(user).map { it.id }.toSet()
         val mention = room.unreadMentions(user).lastOrNull()?.id
         for (m in room.messages.asReversed()) {

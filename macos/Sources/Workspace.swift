@@ -373,7 +373,7 @@ struct QueuedDraft: Identifiable {
             selections[section] = newValue
         }
     }
-    var room: ChatRoom? { selected.flatMap { canAccessRoom($0) ? matrix.rooms[$0] : nil } }
+    var room: ChatRoom? { selected.flatMap { canAccessRoom($0) ? matrix.rooms[$0]?.displayingTeami(managers.first?.text("matrixUserID")) : nil } }
 
     // A previous Team Admin may still be joined in Matrix after reassignment.
     func canAccessRoom(_ id:String) -> Bool {

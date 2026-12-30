@@ -45,7 +45,9 @@ struct RoomInfo: View {
                 Avatar(store:store,name:name,pictures:[store.portrait(id,in:room)],size:30)
                 VStack(alignment:.leading,spacing:2) {
                     Text(name).lineLimit(1)
-                    Text(id).font(.caption).foregroundStyle(.secondary).lineLimit(1).textSelection(.enabled)
+                    if store.managers.first?.text("matrixUserID") != id {
+                        Text(id).font(.caption).foregroundStyle(.secondary).lineLimit(1).textSelection(.enabled)
+                    }
                 }
                 Spacer()
                 Text(role(id)).font(.caption).foregroundStyle(.secondary)

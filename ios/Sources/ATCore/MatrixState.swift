@@ -141,6 +141,15 @@ public struct ChatRoom: Identifiable, Sendable {
     public var avatarURL: String?
     public var memberAvatars: [String: String] = [:]
     public var members: [String: String] = [:]
+
+    /// Normalize stale profile names for display only, preserving membership and routing.
+    public func displayingTeami(_ managerID: String?) -> ChatRoom {
+        guard let managerID, let name = members[managerID], name != "Teami" else { return self }
+        var room = self
+        room.members[managerID] = "Teami"
+        return room
+    }
+
     public var encrypted = false
     package private(set) var accessRevision = 0
     private var powerLevels: [String:JSONValue] = [:]

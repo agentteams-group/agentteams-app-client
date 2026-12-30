@@ -54,8 +54,8 @@ extension Board {
             let direct = board.destinations.first { $0.id == room.id }
             guard room.canPostMessage(user: user), !reserved.contains(room.id) || direct != nil else { continue }
             func route(_ sender: String) -> Destination {
-                let name =
-                    direct?.name ?? known.first { $0.matrixUserID == sender }?.name ?? room.members[sender] ?? sender
+                let agentName = managers.first?.matrixUserID == sender ? "Teami" : known.first { $0.matrixUserID == sender }?.name
+                let name = direct?.name ?? agentName ?? room.members[sender] ?? sender
                 return Destination(id: room.id, name: name, agent: sender)
             }
             let messages = room.messages
