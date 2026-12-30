@@ -105,8 +105,6 @@ struct Timeline: View {
     @State private var roomsOpen = false
     @State private var search = ""
     @State private var searching = false
-    @State private var squadSent = false
-    @State private var squadTemplates = [SquadTemplate]()
     @FocusState private var searchFocused:Bool
     @FocusState private var composerFocused:Bool
     @State private var appendOnFocus = false
@@ -226,10 +224,6 @@ struct Timeline: View {
         let pendingReply = room.awaitingAssistantReply(in:visible.map(\.message),user:store.user,agents:store.agentIDs)
         return VStack(spacing:0) {
             header(active:active,pending:pendingReply,latest:feed.messages.last)
-            if squadSent, manager != nil {
-                Text("部署请求已发送，等待 Manager 回报结果。").font(.footnote).foregroundStyle(Color.muted)
-                    .frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,16)
-            }
             if searching {
                 HStack {
                     TextField("搜索当前房间",text:$search).textFieldStyle(.roundedBorder)
@@ -484,7 +478,6 @@ struct Timeline: View {
                                   group:store.matrix.usesGroupReadStatus(room:room.id,assistant:row.assistant)).id(draft.thread) }
             }
         }
-        .managerSquadCatalog(store.topicParent(room.id) == nil ? manager : nil,templates:$squadTemplates,sent:$squadSent)
         .task(id:room.id) { await store.loadState(room.id) }
         .onChange(of:viewing && draft.thread == nil && store.selected == room.id ? room.id : nil,initial:true) { _, visible in
             if let visible { store.visibleSpeechRoom = visible }
@@ -636,12 +629,6 @@ struct Timeline: View {
             Text(title).font(.caption.weight(.medium)).lineLimit(1).frame(maxWidth:140)
         }
         .frame(width:150,height:54)
-        .overlay(alignment:.leading) {
-            if let manager = managerInput, store.topicParent(room.id) == nil {
-                ManagerSquadEntry(context:manager,templates:$squadTemplates,sent:$squadSent).id(manager.key)
-                    .opacity(hoverIdentity ? 1 : 0).allowsHitTesting(hoverIdentity)
-            }
-        }
         .overlay(alignment:.trailing) {
             Button { infoTab = "成员"; members = true } label: { Image(systemName:"wrench") }
                 .buttonStyle(.plain).accessibilityLabel("提醒设置").help("提醒设置").opacity(hoverIdentity ? 1 : 0).allowsHitTesting(hoverIdentity)
