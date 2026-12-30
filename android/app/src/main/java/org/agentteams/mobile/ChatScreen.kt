@@ -245,7 +245,6 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
     val thread = topic?.root
     var query by rememberSaveable { mutableStateOf<String?>(null) }
     val managerInput = if (thread == null && query == null) state.managerInput(destination.id) else null
-    var squadSent by remember(managerInput) { mutableStateOf(false) }
     val allMessages = topic?.messages ?: visible
     val inputs = remember(managerInput,allMessages,room?.events) {
         managerInput?.let { secureInputs(allMessages,room?.events.orEmpty(),it.manager,it.session.userId) }
@@ -824,9 +823,6 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                             Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.bodySmall)
                         if (assistantRoom != null) DropdownMenuItem(text = { Text("切换与管理会话") },
                             onClick = { actions = false; topicsOpen = true })
-                        managerInput?.takeIf { state.topicParent(destination.id) == null }?.let { context ->
-                            ManagerSquadEntry(context,model,onSent = { squadSent = it })
-                        }
                         DropdownMenuItem(text = { Text("提醒设置") },leadingIcon = { Icon(Icons.Outlined.Build,null) },
                             onClick = { actions = false; contextOpen = true })
                     }
@@ -999,7 +995,7 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
         // Let only the timeline scroll under the assistant controls. Banners and
         // search results still need the whole toolbar inset.
         val floating = assistant && thread == null && query == null && ready && room?.encrypted != true &&
-            state.syncError == null && roomError == null && seek == null && !squadSent && panel == null
+            state.syncError == null && roomError == null && seek == null && panel == null
         val direction = LocalLayoutDirection.current
         val top = padding.calculateTopPadding()
         val overlap = if (floating) (top - WindowInsets.statusBars.asPaddingValues().calculateTopPadding()).coerceAtLeast(0.dp) else 0.dp
@@ -1014,8 +1010,6 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                     }
                 }
                 state.syncError?.let { SyncStatus(it) }
-                if (squadSent) Text("请求已发送，等待 Manager 回报结果",Modifier.padding(horizontal = 12.dp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,style = MaterialTheme.typography.bodySmall)
                 if (state.syncError == null && seek != null && ready) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(seekError ?: "正在定位原消息…", Modifier.weight(1f).padding(start = 12.dp))
