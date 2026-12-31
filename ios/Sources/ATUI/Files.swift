@@ -485,6 +485,40 @@ private struct FilePreviewPage: View {
 
     var body: some View {
         Group {
+            #if os(iOS)
+            if file.playableAudio, let download, !PreviewLimit.exceeded(ext,size:download.size), failure == nil {
+                let name = (file.displayName as NSString).lastPathComponent
+                InlineAudio(title:(name as NSString).deletingPathExtension,
+                            details:{ AnyView(filePanel) }) { download }.id(download.url)
+            } else { filePanel }
+            #else
+            filePanel
+            #endif
+        }
+        #if os(iOS)
+        .toolbar {
+            if wideSlides {
+                ToolbarItem(placement:.topBarTrailing) {
+                    Button("文件操作",systemImage:showingActions ? "xmark" : "ellipsis") {
+                        showingActions.toggle()
+                    }
+                }
+            }
+        }
+        .onChange(of:wideSlides) { _, _ in showingActions = false }
+        #endif
+        .task(id: retry) { if !file.isVideo && download == nil { await load() } }
+        .onChange(of:store.session?.id) { _, id in
+            guard id != nil else { return }
+            if sessionExpired {
+                sessionExpired = false
+                state = "已重新验证，请再次选择要保存的团队。"
+            }
+        }
+    }
+
+    private var filePanel: some View {
+        Group {
             VStack(alignment: .leading, spacing: 6) {
                 if !hideDetails {
                     HStack {
@@ -548,10 +582,7 @@ private struct FilePreviewPage: View {
                         Label("已下载原件，文件超过预览上限。",systemImage:"arrow.down.doc")
                     } else {
                         #if os(iOS)
-                        if file.playableAudio {
-                            InlineAudio(title:(file.displayName as NSString).deletingPathExtension) { download }.id(url)
-                        }
-                        else { PreviewContent(url:url,source:source) }
+                        if !file.playableAudio { PreviewContent(url:url,source:source) }
                         #else
                         PreviewContent(url:url,source:source)
                         #endif
@@ -607,26 +638,6 @@ private struct FilePreviewPage: View {
                 .padding(.horizontal, hideDetails ? 0 : 14)
                 .background { if hideDetails { Color.canvas.ignoresSafeArea() } }
                 .detailBar((file.displayName as NSString).lastPathComponent)
-        }
-        #if os(iOS)
-        .toolbar {
-            if wideSlides {
-                ToolbarItem(placement:.topBarTrailing) {
-                    Button("文件操作",systemImage:showingActions ? "xmark" : "ellipsis") {
-                        showingActions.toggle()
-                    }
-                }
-            }
-        }
-        .onChange(of:wideSlides) { _, _ in showingActions = false }
-        #endif
-        .task(id: retry) { if !file.isVideo && download == nil { await load() } }
-        .onChange(of:store.session?.id) { _, id in
-            guard id != nil else { return }
-            if sessionExpired {
-                sessionExpired = false
-                state = "已重新验证，请再次选择要保存的团队。"
-            }
         }
     }
 

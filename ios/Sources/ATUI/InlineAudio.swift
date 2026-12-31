@@ -65,6 +65,8 @@ struct AudioArtwork: View {
 
 struct InlineAudio: View {
     var title: String? = nil
+    var details: (() -> AnyView)? = nil
+    @State private var metadata = SongMetadata()
     let load: @MainActor () async throws -> FileDownload?
     @State private var request = 0
     @State private var loading = false
@@ -78,36 +80,20 @@ struct InlineAudio: View {
     var body: some View {
         Group {
             if let title {
-                ScrollView {
-                    VStack(spacing:18) {
-                        AudioArtwork(large:true,playing:playing)
-                            .aspectRatio(1,contentMode:.fit).frame(maxWidth:188)
-                            .shadow(color:Color.tabIndicator.opacity(0.18),radius:14,y:8)
-                        Text(title).font(.title3.weight(.semibold)).multilineTextAlignment(.center)
-                        if let player {
-                            VStack(spacing:0) {
-                                scrubber(player)
-                                HStack { Text(clock(position)); Spacer(); Text(clock(player.duration)) }
-                                    .font(.subheadline).monospacedDigit().foregroundStyle(Color.muted)
-                            }
-                            HStack(spacing:28) {
-                                skip(-15,player)
-                                toggle(player,large:true)
-                                skip(15,player)
-                            }
-                        } else { placeholder }
-                        if failed { failure }
-                    }.padding(.horizontal,18).padding(.vertical,24)
-                        .frame(maxWidth:480)
-                        .background(LinearGradient(colors:[Color.tabIndicator.opacity(0.09),Color.surface],
-                                                   startPoint:.top,endPoint:.bottom),in:RoundedRectangle(cornerRadius:24))
-                        .frame(maxWidth:.infinity)
-                }.scrollBounceBehavior(.basedOnSize)
+                MusicPlayer(title:metadata.title ?? title,lyrics:metadata.lyrics,
+                            position:position,duration:player?.duration ?? 0,playing:playing,
+                            error:failed ? errorText : nil,seek:{ value in
+                    if let player { seek(value,player) }
+                },toggle:{
+                    if let player {
+                        if playing { pause(player) } else { start(player) }
+                    } else if !loading { failed = false; request += 1 }
+                }) { details?() }
             } else {
                 VStack(alignment:.leading) {
                     if let player {
                         HStack {
-                            toggle(player,large:false)
+                            toggle(player)
                             scrubber(player)
                             Text(clock(position) + " / " + clock(player.duration)).monospacedDigit().font(.caption)
                         }
@@ -128,7 +114,10 @@ struct InlineAudio: View {
                 guard audio.duration.isFinite, audio.duration > 0 else { throw CocoaError(.fileReadCorruptFile) }
                 source = file
                 player = audio
-                if title == nil && phase == .active { start(audio) }
+                if title != nil {
+                    let song = await SongMetadata.read(file.url,duration:audio.duration)
+                    if !Task.isCancelled { metadata = song }
+                } else if phase == .active { start(audio) }
             } catch { if !Task.isCancelled { failed = true } }
         }
         .task(id:playing) {
@@ -157,8 +146,12 @@ struct InlineAudio: View {
         }
     }
 
+    private var errorText: String {
+        PreviewAudioSession.recording == nil ? "无法播放，请重试或下载原文件。" : "请结束录音后再播放。"
+    }
+
     private var failure: some View {
-        Text(PreviewAudioSession.recording == nil ? "无法播放，请重试或下载原文件。" : "请结束录音后再播放。")
+        Text(errorText)
             .font(.caption).foregroundStyle(Color.danger)
     }
 
@@ -167,22 +160,15 @@ struct InlineAudio: View {
                in:0...audio.duration).accessibilityLabel("播放进度").accessibilityValue(clock(position))
     }
 
-    private func toggle(_ audio: AVAudioPlayer, large: Bool) -> some View {
+    private func toggle(_ audio: AVAudioPlayer) -> some View {
         Button {
             if playing { pause(audio) } else { start(audio) }
         } label: {
             Image(systemName:playing ? "pause.fill" : "play.fill")
-                .font(.system(size:large ? 25 : 15,weight:.semibold))
-                .frame(width:large ? 68 : 40,height:large ? 68 : 40)
+                .font(.system(size:15,weight:.semibold))
+                .frame(width:40,height:40)
                 .foregroundStyle(Color.actionPrimaryInk).background(Color.actionPrimary,in:Circle())
         }.accessibilityLabel(playing ? "暂停" : "播放音频")
-    }
-
-    private func skip(_ seconds: Double, _ audio: AVAudioPlayer) -> some View {
-        Button { seek(position + seconds,audio) } label: {
-            Image(systemName:seconds < 0 ? "gobackward.15" : "goforward.15")
-                .font(.title2).foregroundStyle(Color.ink).frame(width:48,height:48)
-        }.accessibilityLabel(seconds < 0 ? "后退 15 秒" : "前进 15 秒")
     }
 
     private func start(_ audio: AVAudioPlayer) {
