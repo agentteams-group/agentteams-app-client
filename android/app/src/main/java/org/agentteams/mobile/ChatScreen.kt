@@ -535,9 +535,13 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
         try {
             model.loadRoom(destination.id); ready = true
             val current = model.state.value
-            val candidates = current.assistants.filter { it.matrixUserID.isNotEmpty() && it.matrixUserID in current.matrix.rooms[destination.id]?.members.orEmpty() }
             if (!targetInitialized) {
-                if (target.isEmpty() && candidates.size == 1) target = candidates[0].matrixUserID
+                // Membership count alone never selects a Worker in a group.
+                val chat = current.matrix.rooms[destination.id]
+                val user = current.session?.userId
+                if (target.isEmpty() && chat != null && user != null && current.referenceTeam(destination.id) == null) {
+                    target = chat.workerRecipient(user, current.workers).orEmpty()
+                }
                 targetInitialized = true
             }
         } catch (error: Exception) { if (error is CancellationException) throw error; roomError = error.localizedMessage }

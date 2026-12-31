@@ -116,9 +116,7 @@ struct ChatView: View {
     }
     private var runs: [Execution] { store.active(destination.id) }
     private var selectedRun: Execution? {
-        let single = destination.team != nil || store.tasks.contains { $0.roomID == destination.id }
-        guard draft.targets.count <= 1 else { return nil }
-        return room?.controlTarget(runs,mention:draft.targets.first,reply:draft.reply ?? thread,single:single)
+        store.executionTarget(destination,targets:draft.targets)
     }
     private var route: SendRoute { store.sendRoute(draft,room:destination.id,selected:selectedRun) }
     private var writable: Bool { destination.newTopic || store.canPost(destination.id) }
@@ -1528,7 +1526,8 @@ struct ChatView: View {
             text = TeamFile.body(text,references:outgoing.references)
         }
         guard let room = store.matrix.rooms[sendID], let user = store.session?.userID else { return }
-        outgoing.address(&text,extra:&extra,room:room,user:user,leader:destination.team != nil ? destination.target : nil)
+        outgoing.address(&text,extra:&extra,room:room,user:user,leader:destination.team != nil ? destination.target : nil,
+                         agents:isAssistant ? [] : Set(store.workers.compactMap(\.matrixUserID)))
         if outgoing.edit == nil, extra["m.mentions"] == nil, queue == nil,
            case .message = target,
            let peer = room.workerRecipient(user:user,directory:store.workers.map { ($0.roomID,$0.matrixUserID) }) {

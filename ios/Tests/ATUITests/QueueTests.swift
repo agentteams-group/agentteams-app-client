@@ -139,6 +139,18 @@ struct QueueTests {
         #expect(members.compactMap { $0.object?["kind"]?.string } == ["agent","member","human","human"])
     }
 
+    @Test func unaddressedGroupTextAndVoiceNeverSteerTheSoleWorker() throws {
+        let store = try setup(worker:true)
+        let destination = RoomDestination(id:room,name:"Task",target:nil)
+        store.matrix.rooms[room]?.members["@leader:s"] = "Leader"
+        let draft = Draft(text:"跟踪 PR 进度")
+        let implicit = store.executionTarget(destination,targets:draft.targets)
+        #expect(implicit == nil)
+        #expect(store.sendRoute(draft,room:room,selected:implicit).eventType == "m.room.message")
+        let run = try #require(store.executionTarget(destination,targets:["@a:s"]))
+        #expect(store.sendRoute(Draft(text:"继续",mention:"@a:s"),room:room,selected:run).eventType == "com.agentteams.group_control")
+    }
+
     @Test func multipleMentionsTravelWithTheExactGroupTargetsAndMembershipIsRechecked() async throws {
         let store = try setup()
         store.workers = [try JSONDecoder().decode(Assistant.self,from:Data(#"{"name":"b","matrixUserID":"@b:s"}"#.utf8))]
@@ -1525,7 +1537,7 @@ private final class QueueProtocol: URLProtocol, @unchecked Sendable {
                 guard let key = event.event_id, seen.insert(key).inserted else { continue }
                 let current = try #require(store.matrix.rooms[id])
                 let active = store.active(id)
-                let target = current.controlTarget(active,mention:nil,reply:nil,single:false)
+                let target = current.controlTarget(active,mention:nil,directPeer:assistant)
                 store.matrix.rooms[id]?.ingest([event])
                 guard let target,
                       event.content["com.agentteams.execution"]?.object?["status"] == .string("completed"),

@@ -96,7 +96,7 @@ struct ExecutionTests {
         let run = try latest()
         #expect(run.group)
         #expect(run.control(stop:false,transaction:"t")["targets"] == .array([.object(["run_id":.string("g"),"agent_id":.string("@a:s")])]))
-        #expect(room.controlTarget([run],mention:nil,reply:nil,single:false) == run)
+        #expect(room.controlTarget([run],mention:nil,directPeer:"@a:s") == run)
         #expect(room.canQueue(run,user:"@u:s",assistant:"@a:s"))
         #expect(!room.canQueue(run,user:"@u:s",assistant:nil))
         #expect(!room.canQueue(run,user:"@u:s",assistant:"@a:other"))
@@ -112,22 +112,17 @@ struct ExecutionTests {
         #expect(changed.consume(done,waitingFor:run,room:room,user:"@u:s",assistant:run.agent) == false)
     }
 
-    @Test func groupReplyOnlyTargetsTheCurrentMessageRun() throws {
+    @Test func groupExecutionRequiresExplicitRecipientEvenWhenOnlyOneAgentRuns() throws {
         var room = ChatRoom(id:"!g:s")
-        room.members = ["@u:s":"U","@a:s":"Agent","@b:s":"B"]
-        func answer(_ id: String, _ sender: String, _ run: String) -> MatrixEvent {
-            MatrixEvent(event_id:id,sender:sender,type:"m.room.message",origin_server_ts:2,state_key:nil,redacts:nil,
-                        content:["body":.string("answer"),"org.agentteams.run_id":.string(run)])
-        }
-        room.ingest([try event("start","running","g",1,group:true),answer("now","@a:s","m"),
-                     answer("old","@a:s","older"),answer("other","@b:s","m")])
+        room.members = ["@u:s":"U","@a:s":"Agent","@b:s":"Leader"]
+        room.ingest([try event("start","running","g",1,group:true)])
         let active = room.executions(user:"@u:s",agents:["@a:s"])
-        #expect(room.controlTarget(active,mention:nil,reply:"now",single:false)?.run == "g")
-        #expect(room.controlTarget(active,mention:nil,reply:"old",single:true) == nil)
-        #expect(room.controlTarget(active,mention:nil,reply:"other",single:true) == nil)
-        #expect(room.controlTarget(active,mention:nil,reply:nil,single:false) == nil)
-        #expect(room.controlTarget(active,mention:"@a:s",reply:"old",single:false)?.run == "g")
-        #expect(room.controlTarget(active,mention:"@a:other",reply:nil,single:true) == nil)
+        #expect(room.controlTarget(active,mention:nil,directPeer:nil) == nil)
+        #expect(room.controlTarget(active,mention:nil,directPeer:"@a:s") == nil)
+        #expect(room.controlTarget(active,mention:"@a:s",directPeer:nil)?.run == "g")
+        #expect(room.controlTarget(active,mention:"@b:s",directPeer:nil) == nil)
+        room.members.removeValue(forKey:"@b:s")
+        #expect(room.controlTarget(active,mention:nil,directPeer:nil) == nil)
     }
 
     @Test func oldCompletionAfterGapCannotReleaseNewerQueue() throws {

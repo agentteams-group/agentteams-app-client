@@ -312,8 +312,7 @@ public struct RootView: View {
 
     private var voiceRun: Execution? {
         guard let room = voiceRoom else { return nil }
-        return store.matrix.rooms[room.id]?.controlTarget(store.active(room.id),mention:nil,reply:nil,
-            single:room.team != nil || store.tasks.contains { $0.roomID == room.id })
+        return store.executionTarget(room,targets:[])
     }
 
     private func insertVoiceDraft(_ content: String) {

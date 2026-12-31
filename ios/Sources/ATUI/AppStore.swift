@@ -1197,6 +1197,18 @@ public final class AppStore {
         return active(room).filter { $0.group && $0.stop && targets.contains($0.agent) && !stopping($0,room:room) }
     }
 
+    func executionTarget(_ destination: RoomDestination, targets: [String]) -> Execution? {
+        guard targets.count <= 1, let chat = matrix.rooms[destination.id], let user = session?.userID else { return nil }
+        let runs = active(destination.id)
+        if let target = targets.first { return chat.controlTarget(runs,mention:target,directPeer:nil) }
+        guard !tasks.contains(where:{ $0.roomID == destination.id }),
+              !teams.contains(where:{ $0.teamRoomID == destination.id }) else { return nil }
+        let peer = topicParent(destination)?.target
+            ?? chat.workerRecipient(user:user,directory:workers.map { ($0.roomID,$0.matrixUserID) })
+            ?? matrix.directRooms.first(where:{ $0.value.contains(destination.id) })?.key
+        return chat.controlTarget(runs,mention:nil,directPeer:peer)
+    }
+
     func sendRoute(_ draft: Draft, room: String, selected: Execution?) -> SendRoute {
         guard draft.edit == nil, !draft.text.trimmingCharacters(in:.whitespacesAndNewlines).hasPrefix("/") else { return .message }
         let runs: [Execution]

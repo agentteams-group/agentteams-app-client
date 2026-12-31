@@ -93,6 +93,14 @@ struct MentionTests {
         #expect(draft.targets == ["@bot:s"])
     }
 
+    @Test func groupQuoteDoesNotImplicitlyMentionWorker() {
+        var draft = Draft(text:"请继续跟进",reply:"$q")
+        let plain = draft.addressed(draft.text,in:room,user:"@me:s",leader:nil,agents:["@bot:s"])
+        #expect(plain.ids.isEmpty && plain.text == draft.text)
+        draft.mention = "@bot:s"
+        #expect(draft.addressed(draft.text,in:room,user:"@me:s",leader:nil,agents:["@bot:s"]).ids == ["@bot:s"])
+    }
+
     @Test func replyIncludesAuthorAndExplicitAccountsWithoutRetargetingLeader() throws {
         var draft = Draft(text:"@le",reply:"$q")
         draft.insertMention(try #require(room.mentionCandidates(excluding:"@me:s",query:"lee").first))
