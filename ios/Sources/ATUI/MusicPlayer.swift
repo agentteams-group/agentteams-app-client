@@ -34,6 +34,7 @@ struct MusicPlayer<Actions: View>: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showDetails = false
+    @State private var showLoading = false
     @State private var importing = false
     @State private var importError = false
     @State private var imported: LyricTimeline?
@@ -53,6 +54,7 @@ struct MusicPlayer<Actions: View>: View {
                     Button { showDetails = true } label: {
                         Image(systemName:"ellipsis").frame(width:44,height:44)
                     }.accessibilityLabel("文件详情与歌词")
+                        .disabled(duration == 0 && error == nil)
                 }
                 .padding(.horizontal,10)
                 lyricPanel(compact:compact)
@@ -77,6 +79,7 @@ struct MusicPlayer<Actions: View>: View {
                         .frame(width:compact ? 48 : 72,height:compact ? 48 : 72)
                         .foregroundStyle(Color.rgb(0x061932)).background(.white,in:Circle())
                 }.accessibilityLabel(playing ? "暂停" : "播放音频")
+                    .disabled(duration == 0 && error == nil)
                     .padding(.top,compact ? 5 : 24)
                     .padding(.bottom,compact ? 4 : 22)
             }.frame(width:proxy.size.width,height:proxy.size.height)
@@ -135,7 +138,14 @@ struct MusicPlayer<Actions: View>: View {
 
     @ViewBuilder private func lyricPanel(compact: Bool) -> some View {
         if duration == 0 && error == nil {
-            ProgressView().tint(.white)
+            Color.clear.overlay {
+                if showLoading { ProgressView("正在准备音频…").tint(.white) }
+            }
+            .task {
+                showLoading = false
+                try? await Task.sleep(for:.milliseconds(400))
+                if !Task.isCancelled { showLoading = true }
+            }
         } else if track.lines.isEmpty {
             Text("暂无歌词").font(.body).foregroundStyle(.secondary)
         } else {

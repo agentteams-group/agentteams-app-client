@@ -582,6 +582,58 @@ struct APITests {
         }
     }
 
+    @Test func publishedAudioReplayChecksCatalogWithoutDownloadingAudioAgain() async throws {
+        let account = try session()
+        let id = String(repeating:"a",count:64)
+        let original = try FileDownload(previewing:Data("audio".utf8), name:"track.mp3")
+        let digest = try await original.contentDigest()
+        let file = WorkspaceFile(name:"track.mp3",source:.artifact(task:"T1",team:"music",id:id,version:digest),size:5)
+        let catalog = """
+        {"taskId":"T1","files":[{"kind":"output","artifactId":"\(id)","name":"track.mp3","size":5,"version":"\(digest)"}]}
+        """
+        let api = client { request in
+            #expect(request.url?.path == "/prefix/api/v1/tasks/T1/files")
+            #expect(request.url?.query == "team=music")
+            #expect(request.value(forHTTPHeaderField:"Authorization") == "Bearer test-token")
+            #expect(request.cachePolicy == .reloadIgnoringLocalCacheData)
+            return (200,catalog)
+        }
+        let request = try api.fileRequest(account,path:file.path,query:file.query,matrix:false)
+        func seed(_ bytes: String) async throws {
+            _ = try await mediaCache.validated(account,request:request,name:file.name) { req in
+                let url = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                try Data(bytes.utf8).write(to:url)
+                return (url,HTTPURLResponse(url:req.url!,statusCode:200,httpVersion:nil,
+                    headerFields:["ETag":"\"\(digest)\"","Content-Length":"5"])!)
+            }
+        }
+        try await seed("audio")
+        let copy = try await api.localFile(account,file:file)
+        #expect(try Data(contentsOf:copy.url) == Data("audio".utf8))
+        // Even same-length corruption must force an unconditional download.
+        try await seed("wrong")
+        let repair = client { request in
+            if request.url?.query == "team=music" { return (200,catalog) }
+            #expect(request.url?.query?.contains("artifactId=" + id) == true)
+            #expect(request.value(forHTTPHeaderField:"If-None-Match") == nil)
+            return (200,"audio")
+        }
+        let fixed = try await repair.localFile(account,file:file)
+        #expect(try Data(contentsOf:fixed.url) == Data("audio".utf8))
+        try await seed("audio")
+        let denied = client { request in
+            #expect(request.url?.query == "team=music")
+            return (403,"{}")
+        }
+        await #expect(throws:APIError.self) { try await denied.localFile(account,file:file) }
+        let afterRevocation = client { request in
+            #expect(request.url?.query?.contains("artifactId=" + id) == true)
+            #expect(request.value(forHTTPHeaderField:"If-None-Match") == nil)
+            return (403,"{}")
+        }
+        await #expect(throws:APIError.self) { try await afterRevocation.localFile(account,file:file) }
+    }
+
     @Test func diskDownloadsKeepCredentialsAndArtifactVersionScoped() async throws {
         let api = client { request in
             let url = try #require(request.url)

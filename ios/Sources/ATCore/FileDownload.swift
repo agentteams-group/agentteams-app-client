@@ -72,6 +72,25 @@ extension APIClient {
         }
         let request = try fileRequest(session,path:file.path,query:file.query,matrix:false)
         if !file.sensitive, WorkspaceFile.audioExtensions.contains((name as NSString).pathExtension.lowercased()) {
+            if let digest = file.publishedDigest, case let .artifact(task,team,id?,_) = file.source {
+                // The artifact endpoint may send a whole 200 even for a matching ETag.
+                // Check current read access with the small task catalog instead.
+                return try await mediaCache.validated(session,request:request,name:name,confirm:{ copy in
+                    let query = team.flatMap { $0.isEmpty ? nil : ["team":$0] } ?? [:]
+                    let (data, response) = try await self.serviceRequest(session,route:file.path,query:query)
+                    let list = try JSONDecoder().decode(ArtifactList.self,from:data)
+                    guard response.statusCode == 200, list.taskId == task else { throw APIError.invalidResponse }
+                    guard let item = list.files?.first(where:{ $0.artifactId == id }) else {
+                        // Older versions may still be readable by ID, never reuse without a match.
+                        return false
+                    }
+                    guard item.sensitive != true, item.kind == "output", item.name == file.name,
+                          (item.taskId ?? task) == task, item.version == digest, item.size == copy.size else {
+                        return false
+                    }
+                    return try await copy.contentDigest() == digest
+                },download:{ try await self.transport.download(for:$0) })
+            }
             return try await mediaCache.validated(session,request:request,name:name,download:{ try await self.transport.download(for:$0) })
         }
         return try await downloadFile(request,name:name)
@@ -146,6 +165,7 @@ package actor ChatMediaCache {
 
     /// Mutable files need a current authorization check, even on a cache hit.
     package func validated(_ session:AccountSession,request:URLRequest,name:String,
+                           confirm:(@Sendable (FileDownload) async throws -> Bool)? = nil,
                            download:@Sendable (URLRequest) async throws -> (URL,URLResponse)) async throws -> FileDownload {
         guard let url = request.url, WorkspaceFile.safeName(name) else { throw APIError.invalidAddress }
         try Task.checkCancellation()
@@ -166,6 +186,24 @@ package actor ChatMediaCache {
            (attrs[.size] as? NSNumber)?.int64Value == size {
             hit = try? FileDownload(name:name,size:size,write:{ try manager.copyItem(at:saved,to:$0) })
             if hit != nil { read.setValue(tag,forHTTPHeaderField:"If-None-Match") }
+        }
+        if let copy = hit, let confirm {
+            do {
+                let valid = try await confirm(copy)
+                try Task.checkCancellation()
+                guard stamp == generation else { throw CancellationError() }
+                if valid {
+                    try? manager.setAttributes([.modificationDate:Date()],ofItemAtPath:entry.path)
+                    return copy
+                }
+                // A damaged or unconfirmed copy must not be revived by a 304.
+                hit = nil
+                read.setValue(nil,forHTTPHeaderField:"If-None-Match")
+                try? manager.removeItem(at:entry)
+            } catch APIError.http(let code, let detail) where [401,403,404,410].contains(code) {
+                if stamp == generation { try? manager.removeItem(at:entry) }
+                throw APIError.http(code,detail)
+            }
         }
         let (temporary,response) = try await download(read)
         defer { try? manager.removeItem(at:temporary) }

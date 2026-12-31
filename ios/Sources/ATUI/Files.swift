@@ -486,10 +486,14 @@ private struct FilePreviewPage: View {
     var body: some View {
         Group {
             #if os(iOS)
-            if file.playableAudio, let download, !PreviewLimit.exceeded(ext,size:download.size), failure == nil {
+            if file.playableAudio, !PreviewLimit.exceeded(ext,size:download?.size), failure == nil {
                 let name = (file.displayName as NSString).lastPathComponent
                 InlineAudio(title:(name as NSString).deletingPathExtension,
-                            details:{ AnyView(filePanel) }) { download }.id(download.url)
+                            details:{ AnyView(filePanel) }) {
+                    if download == nil { await load() }
+                    guard let download, !PreviewLimit.exceeded(ext,size:download.size) else { return nil }
+                    return download
+                }
             } else { filePanel }
             #else
             filePanel
@@ -507,7 +511,16 @@ private struct FilePreviewPage: View {
         }
         .onChange(of:wideSlides) { _, _ in showingActions = false }
         #endif
-        .task(id: retry) { if !file.isVideo && download == nil { await load() } }
+        .task(id: retry) {
+            #if os(iOS)
+            // The player owns loading so its controls appear before the network round trip.
+            if file.playableAudio {
+                if retry > 0 { failure = nil }
+                return
+            }
+            #endif
+            if !file.isVideo && download == nil { await load() }
+        }
         .onChange(of:store.session?.id) { _, id in
             guard id != nil else { return }
             if sessionExpired {
