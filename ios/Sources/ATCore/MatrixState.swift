@@ -172,6 +172,8 @@ public struct ChatRoom: Identifiable, Sendable {
 
     public var unread = 0
     public var highlights = 0
+    // Stable across edits and pagination, renewed when sync replaces the window.
+    package var historyWindow = UUID()
     public var previousBatch: String?
     package var historyExhausted = false
     package var pendingHistory: CachedHistory?
@@ -188,7 +190,7 @@ public struct ChatRoom: Identifiable, Sendable {
             historyCursors[first] = cursor
         }
         ingest(chunk.filter { $0.state_key == nil })
-        previousBatch = end == cursor || chunk.isEmpty ? nil : end
+        previousBatch = end == cursor ? nil : end
         historyExhausted = previousBatch == nil
         // A separately fetched /event root cannot prove timeline continuity.
         if let history = pendingHistory {
@@ -476,6 +478,7 @@ public struct MatrixState: Sendable {
                 room.events = room.events.filter { roots.contains($0.key) }
                 room.hasMemberState = false
                 room.messageReceipts = MessageReceipts()
+                room.historyWindow = UUID()
                 room.historyExhausted = false
                 room.historyCursors = [:]
                 room.previousBatch = joined.timeline?.prev_batch

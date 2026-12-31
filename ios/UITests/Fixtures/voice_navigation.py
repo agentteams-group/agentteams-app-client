@@ -53,6 +53,18 @@ def tail_events(phase):
     def event(key, content, delta=0):
         return WELCOME | {'event_id': '$' + key, 'origin_server_ts': now + delta,
                                    'content': content}
+    if phase == 11:
+        return [event('reading-' + str(i), {'msgtype':'m.text', 'body':'Reading position ' + str(i)}, i-62)
+                for i in range(61)] + tail_events(1)[-2:]
+    if phase == 13:
+        content = tail_events(1)[-1]['content']
+        content['org.agentteams.run']['blocks'].append({
+            'type':'tool_call', 'tool_name':'read_file', 'tool_call_id':'latest', 'status':'running'})
+        return [event('working-edit', {'msgtype':'m.notice','body':'Working',
+            'm.relates_to':{'rel_type':'m.replace','event_id':'$working'}, 'm.new_content':content})]
+    if phase == 12:
+        return [event('incoming-' + str(i), {'msgtype':'m.text', 'body':'Incoming reply ' + str(i)}, i-30)
+                for i in range(28)]
     if phase == 4:
         text = '本次任务分为正反两方，双方依次发言并进行交叉质询。' * 8
         return [event('speech', {'msgtype': 'm.text', 'body': text,
@@ -156,6 +168,9 @@ class Fixture(BaseHTTPRequestHandler):
             return self.reply({'is_task_room': True, 'archived': getattr(Fixture, 'active_archived', False), 'can_archive': True, 'can_delete': True})
         phases = {'/fixture/start': 1, '/fixture/finish': 2, '/fixture/followup': 3, '/fixture/group': 4, '/fixture/longMain': 9, '/fixture/live': 6, '/fixture/tool': 7, '/fixture/finishTopic': 8, '/fixture/topic': 5, '/fixture/reset': 0}
         phases['/fixture/workingAssistant'] = 10
+        phases['/fixture/reading'] = 11
+        phases['/fixture/incoming'] = 12
+        phases['/fixture/growing'] = 13
         if url.path in phases:
             Fixture.tail_phase = phases[url.path]
             return self.reply({})

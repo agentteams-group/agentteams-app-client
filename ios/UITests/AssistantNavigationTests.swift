@@ -202,6 +202,47 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testReadingHistoryDuringIncomingReplies() async throws {
+        try await phase("reset")
+        let app = try launchVoiceNavigation([])
+        let entry = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "End Team助手")).firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout:12))
+        entry.tap()
+        let timeline = app.scrollViews["chat.timeline"]
+        XCTAssertTrue(timeline.waitForExistence(timeout:10))
+        try await phase("reading")
+        let latest = app.buttons["新消息"]
+        let process = timeline.buttons["chat.process"].firstMatch
+        XCTAssertTrue(process.waitForExistence(timeout:12))
+        if latest.exists { latest.tap() }
+        for _ in 0..<3 { timeline.swipeDown(velocity:.slow) }
+        let labels = timeline.staticTexts.matching(NSPredicate(format:"label BEGINSWITH 'Reading position '"))
+        let middle = timeline.frame.midY
+        let marker = try XCTUnwrap(labels.allElementsBoundByIndex.filter { $0.isHittable }.min {
+            abs($0.frame.midY - middle) < abs($1.frame.midY - middle)
+        })
+        let name = marker.label
+        let before = marker.frame.minY
+        capture("reading-before")
+        try await phase("growing")
+        XCTAssertTrue(latest.waitForExistence(timeout:10))
+        let pinned = timeline.staticTexts[name]
+        XCTAssertEqual(pinned.frame.minY,before,accuracy:2)
+        try await phase("incoming")
+        XCTAssertTrue(timeline.staticTexts["Incoming reply 27"].waitForExistence(timeout:10))
+        capture("reading-incoming")
+        XCTAssertTrue(pinned.isHittable)
+        XCTAssertEqual(pinned.frame.minY,before,accuracy:2)
+        try await phase("finish")
+        let end = timeline.staticTexts["回复已完整显示"]
+        XCTAssertTrue(end.waitForExistence(timeout:10))
+        XCTAssertEqual(pinned.frame.minY,before,accuracy:2)
+        latest.tap()
+        XCTAssertTrue(end.wait(for:\.isHittable,toEqual:true,timeout:6))
+        try await phase("reset")
+    }
+
+    @MainActor
     func testCompletedAssistantFollowsTail() async throws {
         let app = try launchVoiceNavigation([])
         let entry = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "End Team助手")).firstMatch

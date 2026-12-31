@@ -370,9 +370,10 @@ struct ChatView: View {
         }
     }
 
-    private var historyAnchor: String? {
-        guard ready, !locating else { return nil }
-        return room?.pendingHistory?.latest
+    private var historyAnchor: UUID? {
+        guard ready, !locating, thread == nil, let room, room.previousBatch != nil,
+              !room.encrypted, !store.readOnly.contains(destination.id) else { return nil }
+        return room.historyWindow
     }
 
     var body: some View {
@@ -481,8 +482,14 @@ struct ChatView: View {
             if roomError != nil { searchTarget = nil }
         }
         .task(id:historyAnchor) {
-            guard historyAnchor != nil else { return }
-            try? await store.reconnectHistory(destination.id)
+            guard let window = historyAnchor, !loadingHistory else { return }
+            loadingHistory = true
+            defer { loadingHistory = false }
+            do {
+                try await store.loadOpeningHistory(destination.id,assistant:isAssistant,cache:timelineCache,manager:secureInput)
+            } catch {
+                if !Task.isCancelled && historyAnchor == window { failedHistoryCursor = room?.previousBatch }
+            }
         }
         .task(id:room?.missingEditRoots) {
             guard ready, !locating, room?.missingEditRoots.isEmpty == false else { return }
@@ -655,13 +662,14 @@ struct ChatView: View {
         let markers = inputs?.markers ?? [:]
         let hidden = inputs?.hidden ?? []
         let messages = hidden.isEmpty ? allRows : allRows.filter { !hidden.contains($0.message.id) }
-        let startIndex = tailStart.flatMap { id in messages.firstIndex { $0.id == id } } ?? max(0,messages.count - Self.pageSize)
+        let measuredStart = tailStart.flatMap { id in messages.firstIndex { $0.id == id } }
+        let startIndex = measuredStart ?? max(0,messages.count - Self.pageSize)
         #if os(iOS)
         // Only older history is lazy. Keep the reply and bottom anchor in
         // the measured outer stack, including on the first nonempty render.
         let measureRows = true
-        // Keep short rooms in one measured stack as edits arrive.
-        let boundary = messages.count <= 64 ? 0 : HistoryFrames.tailBoundary(count:messages.count,start:startIndex,pageSize:Self.pageSize)
+        let boundary = HistoryFrames.visibleBoundary(count:messages.count, measuredStart:measuredStart,
+                                                     pageSize:Self.pageSize, following:following)
         #else
         let measureRows = measuredLayout ?? (!messages.isEmpty && messages.count <= 16 &&
             (destination.parentID != nil || (assistant == nil && store.tasks.contains { $0.roomID == destination.id })))
@@ -843,18 +851,18 @@ struct ChatView: View {
             }
             .overlay {
                 if messages.isEmpty && roomError == nil {
-                    if !ready || loadingHistory || historyAnchor != nil {
+                    if !ready || loadingHistory {
                         ProgressView("加载消息…")
                     } else {
                         Text("暂无消息").foregroundStyle(Color.muted)
                     }
                 }
             }
-            .onChange(of:messages.first?.id,initial:true) { _, _ in
+            .onChange(of:boundary < messages.count ? messages[boundary].id : nil,initial:true) { _, start in
                 #if !os(iOS)
                 if !messages.isEmpty, measuredLayout == nil { measuredLayout = measureRows }
                 #endif
-                if boundary < messages.count, tailStart != messages[boundary].id { tailStart = messages[boundary].id }
+                if tailStart != start { tailStart = start }
             }
             .accessibilityIdentifier("chat.timeline")
             .accessibilityValue("已加载 \(messages.count) 条消息")
@@ -875,7 +883,11 @@ struct ChatView: View {
                                          messages.first { $0.id == id || $0.eventIDs.contains(id) }
                                      }
                                      #if os(iOS)
-                                     proxy.scrollTo(target?.id ?? last.id,anchor:target == nil ? .bottom : (retry ? .top : .center))
+                                     if let target {
+                                         proxy.scrollTo(target.id,anchor:retry ? .top : .center)
+                                     } else if following {
+                                         proxy.scrollTo(last.id,anchor:.bottom)
+                                     }
                                      #else
                                      if let preferred, pages.contains(where:{ $0.id == preferred }) {
                                          proxy.scrollTo(preferred,anchor:.center)
@@ -1606,11 +1618,6 @@ struct ChatView: View {
         do {
             if !store.readOnly.contains(destination.id) { try await store.loadRoom(destination.id) }
             guard !Task.isCancelled else { return }
-            if destination.event == nil && !destination.mention {
-                // Keep the available timeline and pagination if the optional backfill fails.
-                try? await store.loadTaskContext(destination.id)
-                try Task.checkCancellation()
-            }
             do { readPosition = try await store.readPosition(for:destination) }
             catch is CancellationError { return }
             catch {
@@ -1822,6 +1829,14 @@ final class HistoryFrames {
     static func candidates(_ rows: [ConversationRow]) -> [String] {
         // A process at the page boundary may fold into a different row after prepending.
         rows.prefix(3).sorted { $0.process == nil && $1.process != nil }.map(\.id)
+    }
+
+    // Preserve the identity of the two stacks while reading. Moving rows
+    // from VStack to LazyVStack replaces real heights with estimates.
+    static func visibleBoundary(count:Int, measuredStart:Int?, pageSize:Int, following:Bool) -> Int {
+        if !following, let measuredStart { return measuredStart }
+        guard count > 64 else { return 0 }
+        return tailBoundary(count:count,start:measuredStart ?? max(0,count-pageSize),pageSize:pageSize)
     }
 
     // Move only complete pages into history. Appending a single row should

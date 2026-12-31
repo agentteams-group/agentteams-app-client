@@ -4,6 +4,19 @@ import ATCore
 @testable import ATUI
 
 struct HistoryAnchorTests {
+    @Test func readingPreservesMeasuredRowsAcrossStreamingAndPrepending() {
+        func boundary(_ count:Int, _ start:Int?, following:Bool = false) -> Int {
+            HistoryFrames.visibleBoundary(count:count,measuredStart:start,pageSize:12,following:following)
+        }
+        #expect(boundary(63,nil) == 0)
+        #expect(boundary(65,0) == 0)
+        #expect(boundary(92,0) == 0)
+        #expect(boundary(104,12) == 12)
+        #expect(boundary(104,12,following:true) == 84)
+        #expect(boundary(120,84) == 84)
+        #expect(boundary(62,40) == 40)
+    }
+
     @Test func measuredTailGrowsByWholePagesAndSurvivesPrepending() {
         func boundary(_ count: Int, _ start: Int) -> Int {
             HistoryFrames.tailBoundary(count:count,start:start,pageSize:12)
