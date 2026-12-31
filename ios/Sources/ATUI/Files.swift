@@ -203,7 +203,9 @@ struct FileRow: View {
                 default: .muted
                 }
                 #if os(iOS)
-                if file.hasThumbnail {
+                if file.playableAudio {
+                    AudioArtwork().frame(width:chat ? chatIconSize : 52,height:chat ? chatIconSize : 52)
+                } else if file.hasThumbnail {
                     FileThumbnail(store:store,file:file).id(file).id(store.session?.id)
                 } else {
                     extensionBadge(ext,tone:tone)
@@ -218,7 +220,7 @@ struct FileRow: View {
                     #endif
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(file.displayName).fontWeight(chat ? .semibold : nil)
+                Text(file.displayName).fontWeight(chat || browser ? .semibold : nil)
                     #if os(iOS)
                     .lineLimit(largeText ? nil : (chat ? 1 : 2))
                     #else
@@ -232,6 +234,9 @@ struct FileRow: View {
                     HStack {
                         Text(ext)
                         if let size = file.size { Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)) }
+                    }
+                    if browser, SaveDirectory.storedName(file.name) != nil {
+                        Text("· " + file.name.prefix(6)).monospaced().accessibilityLabel("存储编号 " + file.name.prefix(6))
                     }
                     if showOrigin, let origin { Text(origin).lineLimit(largeText ? nil : 1) }
                 }.foregroundStyle(Color.muted).font(.meta)
@@ -516,7 +521,10 @@ private struct FilePreviewPage: View {
                         }
                     }.font(.meta).foregroundStyle(Color.muted)
                     if file.displayName != file.name || file.name.contains("/") {
-                        DisclosureGroup("存储文件名") { Text(file.name).textSelection(.enabled) }.font(.meta)
+                        VStack(alignment:.leading,spacing:3) {
+                            Text("存储文件名").foregroundStyle(Color.muted)
+                            Text(file.name).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+                        }.font(.meta).padding(.vertical,6)
                     }
                 }
                 if sessionExpired { Text("登录已过期，请重新登录工作区。") }
@@ -540,7 +548,9 @@ private struct FilePreviewPage: View {
                         Label("已下载原件，文件超过预览上限。",systemImage:"arrow.down.doc")
                     } else {
                         #if os(iOS)
-                        if file.playableAudio { InlineAudio { download }.id(url) }
+                        if file.playableAudio {
+                            InlineAudio(title:(file.displayName as NSString).deletingPathExtension) { download }.id(url)
+                        }
                         else { PreviewContent(url:url,source:source) }
                         #else
                         PreviewContent(url:url,source:source)

@@ -70,7 +70,11 @@ extension APIClient {
                 }
             }
         }
-        return try await downloadFile(fileRequest(session,path:file.path,query:file.query,matrix:false),name:name)
+        let request = try fileRequest(session,path:file.path,query:file.query,matrix:false)
+        if !file.sensitive, WorkspaceFile.audioExtensions.contains((name as NSString).pathExtension.lowercased()) {
+            return try await mediaCache.validated(session,request:request,name:name,download:{ try await self.transport.download(for:$0) })
+        }
+        return try await downloadFile(request,name:name)
     }
 
     public func localFile(_ session: AccountSession, file: TeamFile) async throws -> FileDownload {
@@ -79,11 +83,18 @@ extension APIClient {
         }
         let request = try serviceURLRequest(session,route:["collaboration-files"],
                                               query:["team":file.team,"key":file.key])
+        if WorkspaceFile.audioExtensions.contains((file.name as NSString).pathExtension.lowercased()) {
+            return try await mediaCache.validated(session,request:request,name:file.name,download:{ try await self.transport.download(for:$0) })
+        }
         return try await downloadFile(request,name:file.name)
     }
 }
 
-/// Only immutable Matrix originals belong here. Preview owners get separate
+extension WorkspaceFile {
+    package static let audioExtensions: Set<String> = ["mp3","wav","m4a","aac","flac","ogg"]
+}
+
+/// Only Matrix originals can be reused offline. Preview owners get separate
 /// files so exporting, deleting or editing a preview cannot mutate the cache.
 package actor ChatMediaCache {
     package static let shared = ChatMediaCache(directory:URL.cachesDirectory.appendingPathComponent("org.agentteams.chat-originals"))
@@ -129,16 +140,71 @@ package actor ChatMediaCache {
         let file = try await load()
         try Task.checkCancellation()
         guard stamp == generation,file.size > 0,file.size <= budget else { return file }
+        store(file,at:entry,etag:nil)
+        return file
+    }
+
+    /// Mutable files need a current authorization check, even on a cache hit.
+    package func validated(_ session:AccountSession,request:URLRequest,name:String,
+                           download:@Sendable (URLRequest) async throws -> (URL,URLResponse)) async throws -> FileDownload {
+        guard let url = request.url, WorkspaceFile.safeName(name) else { throw APIError.invalidAddress }
+        try Task.checkCancellation()
+        let key = ["controller-audio",session.userID,url.absoluteString].joined(separator:"\0")
+        let digest = SHA256.hash(data:Data(key.utf8)).map { String(format:"%02x",$0) }.joined()
+        let entry = root.appendingPathComponent(session.id.uuidString).appendingPathComponent(digest)
+        let saved = entry.appendingPathComponent("data")
+        let stamp = generation
+        var read = request
+        read.cachePolicy = .reloadIgnoringLocalCacheData
+        // Pin the validated bytes before suspension. A concurrent refresh or eviction
+        // must never substitute another version for the ETag on this request.
+        var hit: FileDownload?
+        if let tag = try? String(contentsOf:entry.appendingPathComponent("etag"),encoding:.utf8),
+           let value = try? String(contentsOf:entry.appendingPathComponent("size"),encoding:.utf8),
+           let size = Int64(value), size > 0, !tag.isEmpty,
+           let attrs = try? manager.attributesOfItem(atPath:saved.path),
+           (attrs[.size] as? NSNumber)?.int64Value == size {
+            hit = try? FileDownload(name:name,size:size,write:{ try manager.copyItem(at:saved,to:$0) })
+            if hit != nil { read.setValue(tag,forHTTPHeaderField:"If-None-Match") }
+        }
+        let (temporary,response) = try await download(read)
+        defer { try? manager.removeItem(at:temporary) }
+        try Task.checkCancellation()
+        guard stamp == generation else { throw CancellationError() }
+        guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
+        let noStore = http.value(forHTTPHeaderField:"Cache-Control")?.lowercased().contains("no-store") == true
+        if noStore || [401,403,404,410].contains(http.statusCode) { try? manager.removeItem(at:entry) }
+        if http.statusCode == 304, let hit {
+            try? manager.setAttributes([.modificationDate:Date()],ofItemAtPath:entry.path)
+            return hit
+        }
+        guard http.statusCode == 200 else {
+            throw APIError.http(http.statusCode,HTTPURLResponse.localizedString(forStatusCode:http.statusCode))
+        }
+        let file = try FileDownload(temporary:temporary,name:name)
+        if http.value(forHTTPHeaderField:"Content-Encoding") == nil,
+           http.expectedContentLength >= 0, http.expectedContentLength != file.size { throw APIError.invalidResponse }
+        if !noStore, let tag = http.value(forHTTPHeaderField:"ETag"), !tag.isEmpty,
+           file.size > 0, file.size <= budget {
+            store(file,at:entry,etag:tag)
+        } else { try? manager.removeItem(at:entry) }
+        return file
+    }
+
+    private func store(_ file: FileDownload, at entry: URL, etag: String?) {
+        let folder = entry.deletingLastPathComponent()
         let stage = folder.appendingPathComponent(UUID().uuidString)
         do {
             try manager.createDirectory(at:stage,withIntermediateDirectories:true)
             try manager.copyItem(at:file.url,to:stage.appendingPathComponent("data"))
             try String(file.size).write(to:stage.appendingPathComponent("size"),atomically:false,encoding:.utf8)
+            if let etag {
+                try etag.write(to:stage.appendingPathComponent("etag"),atomically:false,encoding:.utf8)
+            }
             try? manager.removeItem(at:entry)
             try manager.moveItem(at:stage,to:entry)
             trim()
         } catch { try? manager.removeItem(at:stage) }
-        return file
     }
 
     private func trim() {
