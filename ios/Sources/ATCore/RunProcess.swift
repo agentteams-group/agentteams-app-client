@@ -436,6 +436,17 @@ extension ChatRoom {
         var progressCards = [ProcessScope:Int]()
         for index in rows.indices where !joined.contains(index) {
             let row = rows[index]
+            // A task receipt has its own row but is not a new conversation turn.
+            // Keep only the addressed agent's progress eligible across the receipt.
+            if agents.contains(row.message.sender), row.message.blocks.isEmpty,
+               row.message.attachment == nil, row.message.content["org.agentteams.approval"] == nil,
+               let meta = row.message.content["org.agentteams.coordination"]?.object?["channel_meta"]?.object,
+               meta["sender_id"]?.string == row.message.sender,
+               let recipient = meta["agent_matrix_user_id"]?.string,
+               meta["teamharness_coordination"]?.object?["kind"] == .string("task_submitted") {
+                progressCards = progressCards.filter { $0.key.turn.sender == recipient && $0.key.turn.thread == row.message.threadID }
+                continue
+            }
             guard let process = row.process, row.processOrigin == nil,
                   row.relatedAttachments.isEmpty, let run = row.message.runID,
                   row.message.content["org.agentteams.progress_only"] == .bool(true)

@@ -87,7 +87,10 @@ struct ChatView: View {
     }
 
     private var displayTitle: String {
-        guard let parent = destination.parentID else { return destination.name }
+        guard let parent = destination.parentID else {
+            guard destination.target == nil else { return destination.name }
+            return store.tasks.chatTitle(room:destination.id, fallback:destination.name)
+        }
         return store.topics[parent]?.first(where: { $0.roomId == destination.id })?.title ?? destination.name
     }
     private var isAssistant: Bool { store.topicParent(destination) != nil }
@@ -304,8 +307,8 @@ struct ChatView: View {
                     HStack(spacing: 8) {
                         Avatar(store: store, roomID: destination.id, side: 30)
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(destination.name).font(.bar).lineLimit(1)
-                                .accessibilityLabel(destination.name + "、" + role)
+                            Text(displayTitle).font(.bar).lineLimit(1)
+                                .accessibilityLabel(displayTitle + "、" + role)
                                 .accessibilityAddTraits(.isHeader)
                                 .accessibilityIdentifier("chat.heading")
                             HStack(spacing:6) {

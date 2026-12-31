@@ -1,5 +1,18 @@
 import Foundation
 
+extension Array where Element == BoardTask {
+    // Matrix may have supplied a generated room name before the board loaded.
+    public func chatTitle(room: String, fallback: String) -> String {
+        let raw = fallback.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard let match = raw.wholeMatch(of: #/(?i:TASK)[:：]\s*(\S+)/#) else { return fallback }
+        let id = String(match.1)
+        let matches = filter { $0.roomID == room && $0.taskID == id }
+        guard matches.count == 1, let task = matches.first else { return "任务会话" }
+        let title = task.title.trimmingCharacters(in:.whitespacesAndNewlines)
+        return title.isEmpty || title == raw || title == id ? "任务会话" : title
+    }
+}
+
 public struct TaskDelivery: Sendable {
     public let taskID, path: String
 
@@ -64,6 +77,14 @@ public struct ReviewReport: Sendable {
         title = text(payload["title"]) ?? "审查报告"
         summary = text(payload["summary"])
         projectID = text(payload["project_id"])
+    }
+
+    // Legacy controller reviews wrap the entire public note in one issue.
+    public func conversationNote(body: String) -> String? {
+        guard title == "审查报告", summary == nil, projectID == nil, issues.count == 1,
+              let issue = issues.first, issue.repro == nil, issue.owner != nil,
+              issue.anchor == body, !body.isEmpty else { return nil }
+        return body
     }
 
     public func repairText(selected: Set<String>, event: String) -> String? {

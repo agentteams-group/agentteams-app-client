@@ -532,3 +532,24 @@ extension ProcessTests {
         #expect(room.conversation(agents:[agent]).count == 2)
     }
 }
+
+extension ProcessTests {
+    @Test func submissionReceiptKeepsLeaderProgressTogether() {
+        var room = ChatRoom(id:"!room:s")
+        let worker = "@worker:s"
+        let status: [String:JSONValue] = ["com.agentteams.execution":.object([
+            "status":.string("completed"),"message_run_id":.string(run),"run_id":.string("control")])]
+        let receipt: JSONValue = .object(["channel_meta":.object([
+            "sender_id":.string(worker),"agent_matrix_user_id":.string(agent),
+            "teamharness_coordination":.object(["kind":.string("task_submitted")])])])
+        room.ingest([event(1,[thinking]),
+                     event(2,[],sender:worker,extra:["body":.string("请核对进展"),"org.agentteams.coordination":receipt]),
+                     event(3,[start]),event(4,[],extra:status)])
+        let rows = room.conversation(agents:[agent,worker])
+        #expect(rows.map(\.id) == ["$1","$2"])
+        #expect(rows.first?.process?.steps.count == 2)
+        #expect(rows.first?.process?.status == "completed")
+        #expect(rows.first?.eventIDs.isSuperset(of:["$1","$3","$4"]) == true)
+        #expect(rows.last?.message.body == "请核对进展")
+    }
+}

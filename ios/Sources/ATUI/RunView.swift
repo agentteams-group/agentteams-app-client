@@ -1312,10 +1312,16 @@ private struct ReviewCard: View {
                 }
             } label: {
                 VStack(alignment:.leading,spacing:3) {
-                    Text(report.title).font(.bar)
-                    Text(report.roundLabel + " · " + report.verdict)
-                    Text("\(report.blockers) 阻断 · \(report.issues.count - report.blockers) 建议")
-                        .font(.meta).foregroundStyle(Color.muted)
+                    if let note = report.conversationNote(body:message.body) {
+                        Text(note).font(.chatBody).foregroundStyle(Color.ink)
+                        Text(report.roundLabel + " · " + report.verdict + " · 查看详情")
+                            .font(.meta).foregroundStyle(Color.muted)
+                    } else {
+                        Text(report.title).font(.bar)
+                        Text(report.roundLabel + " · " + report.verdict)
+                        Text("\(report.blockers) 阻断 · \(report.issues.count - report.blockers) 建议")
+                            .font(.meta).foregroundStyle(Color.muted)
+                    }
                 }.frame(minHeight:44)
             }
             if let summary = report.summary { Text(summary) }
