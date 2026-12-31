@@ -2,6 +2,20 @@ import SwiftUI
 import UniformTypeIdentifiers
 import ATCore
 
+// The pagination control is not conversation content. Count the actual layout,
+// including folded progress, line wrapping and the user's text size.
+struct HistoryFill: Equatable {
+    let window: UUID
+    let cursor: String
+    static let controlHeight: CGFloat = 44
+
+    init?(window:UUID, cursor:String?, content:CGFloat, viewport:CGFloat) {
+        guard let cursor, viewport > 0, content - Self.controlHeight < viewport else { return nil }
+        self.window = window
+        self.cursor = cursor
+    }
+}
+
 struct ChatView: View {
     @Bindable var store: AppStore
     let destination: RoomDestination
@@ -36,6 +50,9 @@ struct ChatView: View {
     @State private var ready = false
     @State private var roomError: String?
     @State private var loadingHistory = false
+    @State private var measuredFill: HistoryFill?
+    @State private var fillWindow: UUID?
+    @State private var requestedPages = Set<String>()
     @State private var historyPull: Task<Void,Never>?
     @State private var failedHistoryCursor: String?
     @State private var legacyPull: Date?
@@ -370,10 +387,11 @@ struct ChatView: View {
         }
     }
 
-    private var historyAnchor: UUID? {
-        guard ready, !locating, thread == nil, let room, room.previousBatch != nil,
+    private var historyAnchor: HistoryFill? {
+        guard ready, !locating, thread == nil, let room, let measuredFill,
+              room.historyWindow == measuredFill.window, room.previousBatch == measuredFill.cursor,
               !room.encrypted, !store.readOnly.contains(destination.id) else { return nil }
-        return room.historyWindow
+        return measuredFill
     }
 
     var body: some View {
@@ -481,14 +499,23 @@ struct ChatView: View {
             failedSearchTarget = roomError == nil ? nil : id
             if roomError != nil { searchTarget = nil }
         }
-        .task(id:historyAnchor) {
-            guard let window = historyAnchor, !loadingHistory else { return }
+        // Bind each task to the layout that created it. A cancelled task for
+        // the previous layout must never claim the newly measured cursor.
+        .task(id:historyAnchor) { [page = historyAnchor] in
+            guard let page, !Task.isCancelled, !loadingHistory, page == historyAnchor else { return }
+            if fillWindow != page.window {
+                fillWindow = page.window
+                requestedPages.removeAll()
+                failedHistoryCursor = nil
+            }
+            guard !requestedPages.contains(page.cursor) else { return }
             loadingHistory = true
             defer { loadingHistory = false }
             do {
-                try await store.loadOpeningHistory(destination.id,assistant:isAssistant,cache:timelineCache,manager:secureInput)
+                try await store.loadOpeningHistory(destination.id,page:page)
+                if !Task.isCancelled { requestedPages.insert(page.cursor) }
             } catch {
-                if !Task.isCancelled && historyAnchor == window { failedHistoryCursor = room?.previousBatch }
+                if !Task.isCancelled && historyAnchor == page { failedHistoryCursor = page.cursor }
             }
         }
         .task(id:room?.missingEditRoots) {
@@ -805,7 +832,7 @@ struct ChatView: View {
                                 Text("下拉查看更早消息")
                                     .accessibilityAction(named:"加载更早消息",loadHistory)
                             }
-                        }.font(.meta).foregroundStyle(Color.muted).frame(minHeight:44)
+                        }.font(.meta).foregroundStyle(Color.muted).frame(minHeight:HistoryFill.controlHeight)
                         #if os(iOS)
                         .background { HistoryOffset(anchor:$restoreAnchor,frames:frames,saved:nil).allowsHitTesting(false) }
                         #endif
@@ -841,6 +868,10 @@ struct ChatView: View {
                         }
                         .onDisappear { if #unavailable(iOS 18, macOS 15) { following = false } }
                 }.padding(.vertical, 7)
+                .onGeometryChange(for:HistoryFill?.self) { [window = room?.historyWindow, cursor = room?.previousBatch] geometry in
+                    guard let window, let viewport = geometry.bounds(of:.scrollView) else { return nil }
+                    return HistoryFill(window:window,cursor:cursor,content:geometry.size.height,viewport:viewport.height)
+                } action: { measuredFill = $0 }
                 .onGeometryChange(for:Int.self) { Int($0.size.height.rounded()) } action: { height in
                     frames.contentHeight = CGFloat(height)
                     if #available(iOS 18, macOS 15, *) { return }

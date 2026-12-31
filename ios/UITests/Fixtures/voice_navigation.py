@@ -48,6 +48,11 @@ TEAM_MESSAGE = WELCOME | {
 }
 
 
+def history_line(i):
+    return WELCOME | {'event_id':'$short-' + str(i), 'origin_server_ts':WELCOME['origin_server_ts'] + i,
+                      'content':{'msgtype':'m.text','body':'Short message ' + str(i)}}
+
+
 def tail_events(phase):
     now = int(time.time() * 1000)
     def event(key, content, delta=0):
@@ -97,6 +102,8 @@ class Fixture(BaseHTTPRequestHandler):
     avatar = 'open-peeps-1'
     topics = {}
     tail_phase = 0
+    sparse = False
+    page_requests = 0
     large_graph = False
 
 
@@ -161,7 +168,14 @@ class Fixture(BaseHTTPRequestHandler):
         if url.path == '/fixture/largeGraph':
             Fixture.large_graph = True
             return self.reply({})
+        if url.path == '/fixture/sparse':
+            Fixture.sparse = True
+            Fixture.page_requests = 0
+            return self.reply({})
+        if url.path == '/fixture/pages':
+            return self.reply({'requests': Fixture.page_requests})
         if url.path == '/fixture/reset':
+            Fixture.sparse = False
             Fixture.large_graph = False
             Fixture.active_archived = False
         if url.path.endswith('/archive') and '/task-rooms/' in url.path:
@@ -223,9 +237,12 @@ class Fixture(BaseHTTPRequestHandler):
                     return self.reply({'next_batch': cursor, 'rooms': {'join': {
                         (TEAM_ROOM if phase == 4 else ROOM): {'timeline': {'events': events}}}}})
                 return self.reply({'next_batch': 'sync'})
+            timeline = {'events': [WELCOME]}
+            if Fixture.sparse:
+                timeline = {'events': [history_line(i) for i in range(96,101)], 'prev_batch':'95', 'limited':True}
             return self.reply({'next_batch': 'sync', 'rooms': {'join': {
-                ROOM: {'state': {'events': STATE}, 'timeline': {'events': [WELCOME]},
-                       'unread_notifications': {'notification_count': 1}},
+                ROOM: {'state': {'events': STATE}, 'timeline': timeline,
+                       'unread_notifications': {'notification_count': 0 if Fixture.sparse else 1}},
                 PLATFORM_ROOM: {'state': {'events': PLATFORM_STATE}, 'timeline': {'events': [PLATFORM_WELCOME, PLATFORM_FILE]}},
                 TEAM_ROOM: {'state': {'events': TEAM_STATE}, 'timeline': {'events': [TEAM_MESSAGE]}},
             }}})
@@ -294,6 +311,12 @@ class Fixture(BaseHTTPRequestHandler):
             messages.append(messages[-1] | {'event_id':'$repeat-card','origin_server_ts':now+34})
             return self.reply({'chunk':messages[::-1]})
         if url.path.endswith('/messages'):
+            if Fixture.sparse and '/rooms/' + ROOM + '/' in unquote(url.path):
+                Fixture.page_requests += 1
+                start = int(parse_qs(url.query)['from'][0])
+                end = max(0,start - 3)
+                return self.reply({'chunk':[history_line(i) for i in range(start,end,-1)],
+                                   'end':str(end) if end else None})
             return self.reply({'chunk': []})
         return self.reply(responses.get(url.path, {}))
 

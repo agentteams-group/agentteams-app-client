@@ -893,32 +893,17 @@ public final class AppStore {
         return (combined,page.next)
     }
 
-    // Open the live room first. Repair only this room, stopping as soon as a
-    // contiguous page reaches the cache, the window fills or the server ends.
-    func reconnectHistory(_ id: String) async throws {
-        guard let account = session?.id else { return }
-        var seen = Set<String>()
-        while session?.id == account, !readOnly.contains(id), allowsRoom(id),
-              let room = matrix.rooms[id], !room.encrypted, room.pendingHistory != nil,
-              let cursor = room.previousBatch, seen.insert(cursor).inserted {
-            try await olderMessages(id)
-        }
-    }
-
-    // A sync window counts Matrix events. A burst of edits and tools may
-    // represent only one readable answer, even when the window is full.
-    func loadOpeningHistory(_ id:String, assistant:Bool = false, cache:TimelineCache? = nil,
-                            manager:ManagerChatContext? = nil) async throws {
-        guard let account = session?.id else { return }
-        try await reconnectHistory(id)
-        try Task.checkCancellation()
-        guard session?.id == account, let room = matrix.rooms[id], room.previousBatch != nil,
-              !room.encrypted, !readOnly.contains(id), allowsRoom(id) else { return }
-        try await loadEarlierRows(id,before:nil,thread:nil,assistant:assistant,cache:cache,manager:manager,opening:true)
+    // Load just one page. The view remeasures the folded rows before asking for
+    // another. A pending disk window joins automatically when prepend finds overlap.
+    func loadOpeningHistory(_ id:String, page:HistoryFill) async throws {
+        guard let room = matrix.rooms[id], room.historyWindow == page.window,
+              room.previousBatch == page.cursor, !room.encrypted, !readOnly.contains(id),
+              allowsRoom(id) else { return }
+        try await olderMessages(id)
     }
 
     func loadEarlierRows(_ id: String, before first: String?, thread: String?, assistant:Bool = false,
-                         cache:TimelineCache? = nil, manager:ManagerChatContext? = nil, opening:Bool = false) async throws {
+                         cache:TimelineCache? = nil, manager:ManagerChatContext? = nil) async throws {
         let agents = Set(allAssistants.compactMap(\.matrixUserID))
         guard let account = session?.id, let initial = matrix.rooms[id], initial.previousBatch != nil else { return }
         let request = HistoryRequest(first:first,agents:agents,thread:thread,assistant:assistant,initialCursor:initial.previousBatch)
@@ -927,21 +912,16 @@ public final class AppStore {
             var count = 0
             for row in rows {
                 if let first, row.id == first || row.eventIDs.contains(first) { break }
-                guard opening || initial.events[row.message.id] == nil,
+                guard initial.events[row.message.id] == nil,
                       !hidden.contains(row.message.id), row.message.readableHistoryItem else { continue }
                 count += 1
                 if count == ChatMessage.historyPageTarget { return true }
             }
             return false
         }
-        if opening {
-            let rows = cache?.rows(in:initial,agents:agents,thread:thread,assistant:assistant,live:false)
-                ?? initial.conversation(agents:agents,thread:thread,combineSupplements:assistant)
-            if enough(initial,rows) { return }
-        }
         var seen = Set<String>()
         while session?.id == account, matrix.rooms[id]?.historyWindow == initial.historyWindow,
-              (!opening || !readOnly.contains(id)), let cursor = matrix.rooms[id]?.previousBatch, seen.insert(cursor).inserted {
+              let cursor = matrix.rooms[id]?.previousBatch, seen.insert(cursor).inserted {
             try Task.checkCancellation()
             var complete = false
             try await olderMessages(id,history:request,cache:cache,pageComplete: { room, rows in

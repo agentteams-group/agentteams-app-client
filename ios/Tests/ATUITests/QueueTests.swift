@@ -1029,6 +1029,26 @@ struct QueueTests {
         store.matrix.rooms[room]?.ingest([event])
     }
 
+    private func fill(_ store:AppStore, content:CGFloat, viewport:CGFloat = 700) async throws {
+        guard let state = store.matrix.rooms[room],
+              let page = HistoryFill(window:state.historyWindow,cursor:state.previousBatch,content:content,viewport:viewport) else { return }
+        try await store.loadOpeningHistory(room,page:page)
+    }
+
+    @Test func fullCachedViewportSkipsHistoryRequest() async throws {
+        let store = try setup()
+        store.matrix.rooms[room]?.previousBatch = "older"
+        let saved = try #require(store.matrix.rooms[room]?.cachedHistory())
+        store.matrix.rooms[room]?.restoreHistory(saved)
+        var calls = 0
+        QueueProtocol.handle = { _ in calls += 1; return 503 }
+        defer { QueueProtocol.handle = nil }
+        try await fill(store,content:744)
+        try await fill(store,content:1400)
+        #expect(calls == 0)
+        #expect(store.matrix.rooms[room]?.previousBatch == "older")
+    }
+
     @Test func cachedContextReconnectsAcrossMoreThanEightPagesAndStopsAtOverlap() async throws {
         let store = try setup()
         store.matrix.rooms[room]?.previousBatch = "older"
@@ -1047,8 +1067,8 @@ struct QueueTests {
             return 200
         }
         defer { QueueProtocol.handle = nil; QueueProtocol.state = nil }
-        try await store.reconnectHistory(room)
-        try await store.reconnectHistory(room)
+        for _ in 0..<10 { try await fill(store,content:130) }
+        try await fill(store,content:1000)
         #expect(calls == 10)
         #expect(store.matrix.rooms[room]?.previousBatch == "older")
         #expect(store.matrix.rooms[room]?.messages.map(\.id) == ["$1","$2","$30"])
@@ -1080,8 +1100,7 @@ struct QueueTests {
             return 200
         }
         defer { QueueProtocol.handle = nil; QueueProtocol.state = nil }
-        try await store.loadOpeningHistory(room)
-        try await store.loadOpeningHistory(room)
+        for height:CGFloat in [100,100,160,850] { try await fill(store,content:height) }
         #expect(cursors == ["recent","progress","context"])
         #expect(store.matrix.rooms[room]?.previousBatch == "older")
         #expect(store.matrix.rooms[room]?.events["$past1"] != nil)
@@ -1110,8 +1129,7 @@ struct QueueTests {
         }
         defer { QueueProtocol.handle = nil; QueueProtocol.state = nil }
         #expect(store.active(room).isEmpty)
-        try await store.loadOpeningHistory(room)
-        try await store.loadOpeningHistory(room)
+        for height:CGFloat in [100,100,280,280] { try await fill(store,content:height) }
         #expect(calls == 3)
         #expect(store.matrix.rooms[room]?.previousBatch == nil)
         #expect(store.active(room).first?.stop == true)

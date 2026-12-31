@@ -202,6 +202,44 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testOpeningHistoryFillsViewportThenReusesCache() async throws {
+        try await phase("reset")
+        try await phase("sparse")
+        let address = try voiceFixtureAddress()
+        func requests() async throws -> Int {
+            let url = try XCTUnwrap(URL(string:address + "/fixture/pages"))
+            let (data,_) = try await URLSession.shared.data(from:url)
+            return try XCTUnwrap(JSONDecoder().decode([String:Int].self,from:data)["requests"])
+        }
+        var count = 0
+        for attempt in 0...1 {
+            let app = try launchVoiceNavigation([])
+            let entry = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "End Team助手")).firstMatch
+            XCTAssertTrue(entry.waitForExistence(timeout:12))
+            entry.tap()
+            let timeline = app.scrollViews["chat.timeline"]
+            XCTAssertTrue(timeline.waitForExistence(timeout:8))
+            let latest = timeline.staticTexts["Short message 100"]
+            XCTAssertTrue(latest.wait(for:\.isHittable,toEqual:true,timeout:8))
+            let hint = timeline.staticTexts["下拉查看更早消息"]
+            XCTAssertTrue(hint.wait(for:\.isHittable,toEqual:false,timeout:8))
+            XCTAssertTrue(timeline.staticTexts["Short message 95"].waitForExistence(timeout:6))
+            capture("history-fill-\(attempt)")
+            let fetched = try await requests()
+            if attempt == 0 {
+                XCTAssertGreaterThan(fetched,0)
+                XCTAssertLessThan(fetched,32)
+                count = fetched
+                try await Task.sleep(for:.seconds(1.5))
+            } else {
+                XCTAssertEqual(fetched,count)
+            }
+            app.terminate()
+        }
+        try await phase("reset")
+    }
+
+    @MainActor
     func testReadingHistoryDuringIncomingReplies() async throws {
         try await phase("reset")
         let app = try launchVoiceNavigation([])
