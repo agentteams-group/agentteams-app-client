@@ -60,6 +60,9 @@ struct HomeView: View {
     let store: AppStore
     let showInbox: () -> Void
 
+    // Leave the scrolling row actions clear of the movable 44 pt voice rail.
+    private let rowTrailingInset: CGFloat = 44 - 15 + 4
+
     var body: some View {
         let items = store.inboxItems
         let digest = HomeDigest(store,since:store.previousLogin)
@@ -80,7 +83,8 @@ struct HomeView: View {
                                             .font(.copy).foregroundStyle(Color.waiting).fixedSize()
                                             .padding(.horizontal,8).padding(.vertical,4)
                                             .background(Color.waiting.opacity(0.09),in:Capsule())
-                                    }.frame(minHeight:44).padding(.vertical,7).padding(.horizontal,12)
+                                    }.frame(minHeight:44).padding(.vertical,7)
+                                        .padding(.leading,12).padding(.trailing,rowTrailingInset)
                                         .background(Color.surface,in:RoundedRectangle(cornerRadius:14))
                                         .contentShape(Rectangle())
                                 }
@@ -189,7 +193,7 @@ struct HomeView: View {
 
     private func group<Rows:View>(@ViewBuilder rows:() -> Rows) -> some View {
         VStack(alignment:.leading,spacing:0) { rows() }
-            .padding(.horizontal,12)
+            .padding(.leading,12).padding(.trailing,rowTrailingInset)
             .background(Color.surface,in:RoundedRectangle(cornerRadius:14))
     }
 
@@ -204,7 +208,7 @@ struct HomeView: View {
                 Spacer()
                 Button("全部 ›",action:all).font(.copy).foregroundStyle(Color.muted)
                     .accessibilityLabel("全部" + title).frame(minHeight:44)
-            }.padding(.leading,3).padding(.trailing,22)
+            }.padding(.leading,3).padding(.trailing,rowTrailingInset)
             VStack(alignment:.leading,spacing:7) { rows() }
         }
     }
