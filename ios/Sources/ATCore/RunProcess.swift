@@ -441,8 +441,9 @@ extension ChatRoom {
                   row.message.content["org.agentteams.progress_only"] == .bool(true)
             else { progressCards.removeAll(keepingCapacity:true); continue }
             let scope = ProcessScope(row.message,run:run)
-            // A receipt changes the status, never the grouping of the run.
-            guard statusOwners.contains(scope.turn) || terminalRuns[scope.turn] != nil
+            // Paged task history may not contain the start notice or final
+            // receipt. The task run already identifies this execution attempt.
+            guard run.hasPrefix("task:") || statusOwners.contains(scope.turn) || terminalRuns[scope.turn] != nil
             else { continue }
             guard let first = progressCards[scope] else { progressCards[scope] = index; continue }
             for step in process.steps { rows[first].process?.append(step) }
