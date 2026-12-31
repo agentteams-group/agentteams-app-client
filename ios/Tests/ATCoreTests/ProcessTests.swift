@@ -200,6 +200,24 @@ struct ProcessTests {
         #expect(rows.last?.eventIDs.contains("$6") == true)
     }
 
+    @Test func paginatedTaskStepsGroupBeforeNoticesArrive() {
+        var room = ChatRoom(id:"!room:s")
+        let other = "@other:s"
+        func task(_ i: Int, _ sender: String) -> MatrixEvent {
+            var tool = start
+            tool["tool_call_id"] = .string("call-\(i)")
+            let meta: JSONValue = .object(["version":.string("1"),"run_id":.string("task:team:exec-\(sender):1"),
+                                           "blocks":.array([.object(tool)])])
+            return event(i,[],sender:sender,extra:["org.agentteams.progress_only":.bool(true),"org.agentteams.run":meta])
+        }
+        room.ingest([task(1,agent),task(2,other),task(3,agent),task(4,other),
+                     event(5,[],sender:"@me:s",extra:["body":.string("补充")]), task(6,agent)])
+        let rows = room.conversation(agents:[agent,other])
+        #expect(rows.map(\.id) == ["$1","$2","$5","$6"])
+        #expect(rows.compactMap(\.process).map(\.calls) == [2,2,1])
+        #expect(rows.first?.eventIDs.contains("$3") == true)
+    }
+
     @Test func interleavedAgentsAndInteractiveBlocksStaySeparate() {
         var room = ChatRoom(id:"!room:s")
         let text: [String: JSONValue] = ["type":.string("text"),"text":.string("正文")]
