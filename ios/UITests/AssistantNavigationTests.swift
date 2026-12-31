@@ -221,9 +221,12 @@ final class AssistantNavigationTests: XCTestCase {
             XCTAssertTrue(timeline.waitForExistence(timeout:8))
             let latest = timeline.staticTexts["Short message 100"]
             XCTAssertTrue(latest.wait(for:\.isHittable,toEqual:true,timeout:8))
-            let hint = timeline.staticTexts["下拉查看更早消息"]
-            XCTAssertTrue(hint.wait(for:\.isHittable,toEqual:false,timeout:8))
-            XCTAssertTrue(timeline.staticTexts["Short message 95"].waitForExistence(timeout:6))
+            // The floating header can leave a hidden pull label hittable.
+            // Measure actual row coverage on the iPhone 17 fixture instead.
+            let upper = timeline.staticTexts["Short message 92"]
+            XCTAssertTrue(upper.wait(for:\.isHittable,toEqual:true,timeout:8))
+            XCTAssertLessThan(upper.frame.midY,app.frame.height * 0.30)
+            XCTAssertGreaterThan(latest.frame.midY,app.frame.height * 0.80)
             capture("history-fill-\(attempt)")
             let fetched = try await requests()
             if attempt == 0 {

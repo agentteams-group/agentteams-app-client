@@ -868,10 +868,17 @@ struct ChatView: View {
                         }
                         .onDisappear { if #unavailable(iOS 18, macOS 15) { following = false } }
                 }.padding(.vertical, 7)
-                .onGeometryChange(for:HistoryFill?.self) { [window = room?.historyWindow, cursor = room?.previousBatch] geometry in
-                    guard let window, let viewport = geometry.bounds(of:.scrollView) else { return nil }
-                    return HistoryFill(window:window,cursor:cursor,content:geometry.size.height,viewport:viewport.height)
-                } action: { measuredFill = $0 }
+                // Receipt-only pages advance the cursor without changing the stack height.
+                // Remeasure only this probe, preserving row identity and scroll position.
+                .background {
+                    Color.clear
+                        .onGeometryChange(for:HistoryFill?.self) { [window = room?.historyWindow, cursor = room?.previousBatch] geometry in
+                            guard let window, let viewport = geometry.bounds(of:.scrollView) else { return nil }
+                            return HistoryFill(window:window,cursor:cursor,content:geometry.size.height,viewport:viewport.height)
+                        } action: { measuredFill = $0 }
+                        .id(room?.previousBatch)
+                        .allowsHitTesting(false)
+                }
                 .onGeometryChange(for:Int.self) { Int($0.size.height.rounded()) } action: { height in
                     frames.contentHeight = CGFloat(height)
                     if #available(iOS 18, macOS 15, *) { return }

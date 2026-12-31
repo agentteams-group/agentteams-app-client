@@ -17,10 +17,9 @@ final class MessageCache: Sendable {
     }
 
     func save(_ room:ChatRoom, account:UUID, requiresDirectory:Bool = false) {
-        guard room.pendingHistory == nil || room.encrypted else { return }
         queue.async { [self] in
             let url = file(room.id,account:account)
-            guard var history = room.cachedHistory() else { try? FileManager.default.removeItem(at:url); return }
+            guard var history = room.historySnapshot() else { try? FileManager.default.removeItem(at:url); return }
             if requiresDirectory { history.requiresDirectory = true }
             do {
                 try FileManager.default.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true,

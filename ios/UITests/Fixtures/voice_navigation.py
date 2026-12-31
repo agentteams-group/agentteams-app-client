@@ -239,7 +239,7 @@ class Fixture(BaseHTTPRequestHandler):
                 return self.reply({'next_batch': 'sync'})
             timeline = {'events': [WELCOME]}
             if Fixture.sparse:
-                timeline = {'events': [history_line(i) for i in range(96,101)], 'prev_batch':'95', 'limited':True}
+                timeline = {'events': [history_line(100)], 'prev_batch':'receipts', 'limited':True}
             return self.reply({'next_batch': 'sync', 'rooms': {'join': {
                 ROOM: {'state': {'events': STATE}, 'timeline': timeline,
                        'unread_notifications': {'notification_count': 0 if Fixture.sparse else 1}},
@@ -313,7 +313,11 @@ class Fixture(BaseHTTPRequestHandler):
         if url.path.endswith('/messages'):
             if Fixture.sparse and '/rooms/' + ROOM + '/' in unquote(url.path):
                 Fixture.page_requests += 1
-                start = int(parse_qs(url.query)['from'][0])
+                cursor = parse_qs(url.query)['from'][0]
+                if cursor == 'receipts':
+                    return self.reply({'chunk':[{'type':'com.agentteams.session_receipt',
+                        'event_id':'$receipt-' + str(i), 'content':{}} for i in range(50)], 'end':'99'})
+                start = int(cursor)
                 end = max(0,start - 3)
                 return self.reply({'chunk':[history_line(i) for i in range(start,end,-1)],
                                    'end':str(end) if end else None})

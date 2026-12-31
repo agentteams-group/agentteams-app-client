@@ -541,7 +541,7 @@ public final class AppStore {
                 if since != nil {
                     for (id, update) in joined where update.timeline?.limited == true {
                         guard let room = matrix.rooms[id] else { continue }
-                        histories[id] = room.pendingHistory ?? room.cachedHistory()
+                        histories[id] = room.historySnapshot()
                     }
                 }
                 guard !Task.isCancelled, session?.id == s.id, syncRetry == generation else { return }
@@ -899,7 +899,7 @@ public final class AppStore {
         guard let room = matrix.rooms[id], room.historyWindow == page.window,
               room.previousBatch == page.cursor, !room.encrypted, !readOnly.contains(id),
               allowsRoom(id) else { return }
-        try await olderMessages(id)
+        try await olderMessages(id,limit:200)
     }
 
     func loadEarlierRows(_ id: String, before first: String?, thread: String?, assistant:Bool = false,
@@ -925,7 +925,7 @@ public final class AppStore {
             try Task.checkCancellation()
             var complete = false
             try await olderMessages(id,history:request,cache:cache,pageComplete: { room, rows in
-                complete = enough(room,rows)
+                complete = (initial.pendingHistory != nil && room.pendingHistory == nil) || enough(room,rows)
                 return complete
             })
             if complete { return }
@@ -949,7 +949,7 @@ public final class AppStore {
         }
     }
 
-    func olderMessages(_ id: String, until target: String? = nil, history:HistoryRequest? = nil, cache:TimelineCache? = nil,
+    func olderMessages(_ id: String, until target: String? = nil, limit:Int = 50, history:HistoryRequest? = nil, cache:TimelineCache? = nil,
                        pageComplete: ((ChatRoom,[ConversationRow]) -> Bool)? = nil) async throws {
         guard let s = session, let start = matrix.rooms[id]?.previousBatch, let window = matrix.rooms[id]?.historyWindow else { return }
         var cursor: String? = start
@@ -975,7 +975,7 @@ public final class AppStore {
                   matrix.rooms[id]?.encrypted == false else { return }
             if let target, matrix.rooms[id]?.events[target] != nil { return }
             seen.insert(from)
-            let page = try await api.messages(s,room:id,from:from,limit:history.map { $0.initialCursor != from } == true ? 200 : 50)
+            let page = try await api.messages(s,room:id,from:from,limit:history.map { $0.initialCursor != from } == true ? 200 : limit)
             let chunk = page.chunk ?? []
             events += chunk
             cursor = page.end.map(seen.contains) == true ? nil : page.end

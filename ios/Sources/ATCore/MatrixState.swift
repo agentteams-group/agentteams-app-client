@@ -177,6 +177,8 @@ public struct ChatRoom: Identifiable, Sendable {
     public var previousBatch: String?
     package var historyExhausted = false
     package var pendingHistory: CachedHistory?
+    // Roots fetched by /event can render a reply, but cannot prove timeline continuity.
+    package var detachedRoots = Set<String>()
     // A page may straddle the local history limit. Replay it from its opaque Matrix cursor.
     package var historyCursors = [String:String]()
 
@@ -194,8 +196,8 @@ public struct ChatRoom: Identifiable, Sendable {
         historyExhausted = previousBatch == nil
         // A separately fetched /event root cannot prove timeline continuity.
         if let history = pendingHistory {
-            if !encrypted, chunk.contains(where: { $0.event_id == history.latest }) {
-                restoreHistory(history)
+            if !encrypted, history.overlaps(chunk) {
+                restoreHistory(history,timeline:chunk)
             } else if encrypted || historyExhausted || messages.count >= Self.cacheLimit {
                 pendingHistory = nil
             }
@@ -206,6 +208,7 @@ public struct ChatRoom: Identifiable, Sendable {
     package mutating func applyPreparedHistory(_ page:ChatRoom,revision:UUID,from cursor:String) -> Bool {
         guard id == page.id, previousBatch == cursor, messageRevision == revision,
               !encrypted, !page.encrypted, pendingHistory == nil, page.pendingHistory == nil else { return false }
+        detachedRoots = page.detachedRoots
         events = page.events
         cachedMessages = page.cachedMessages
         previousBatch = page.previousBatch
@@ -268,6 +271,7 @@ public struct ChatRoom: Identifiable, Sendable {
                 }
             }
             if let key = event.event_id, ["m.room.message", "m.room.redaction", "com.agentteams.group_control"].contains(event.type) {
+                detachedRoots.remove(key)
                 events[key] = event
             }
         }
@@ -302,12 +306,14 @@ public struct ChatRoom: Identifiable, Sendable {
     public mutating func restoreOriginals(_ originals: [MatrixEvent]) {
         guard !originals.isEmpty else { return }
         let pending = missingOriginals
-        ingest(originals.filter { event in
+        let recovered = originals.filter { event in
             guard let key = event.event_id, let sender = event.sender else { return false }
             return (event.room_id == nil || event.room_id == id) && event.type == "m.room.message" &&
                 event.replacementID == nil && event.state_key == nil && !event.content.isEmpty &&
                 pending[key]?.contains(sender) == true
-        })
+        }
+        ingest(recovered)
+        detachedRoots.formUnion(recovered.compactMap(\.event_id))
     }
 
     public func canonicalID(_ id: String) -> String? {
@@ -476,6 +482,7 @@ public struct MatrixState: Sendable {
                 // Keep only roots needed to authenticate replacements across a sync gap.
                 let roots = Set((joined.timeline?.events ?? []).compactMap(\.replacementID))
                 room.events = room.events.filter { roots.contains($0.key) }
+                room.detachedRoots = Set(room.events.keys)
                 room.hasMemberState = false
                 room.messageReceipts = MessageReceipts()
                 room.historyWindow = UUID()
