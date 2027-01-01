@@ -363,6 +363,11 @@ private struct FileListing: View {
     @ViewBuilder private func row(_ file: BrowserFile) -> some View {
         if source == nil {
             actions(Item(path:file.path,directory:false)) { fileLink(file) }
+                #if os(iOS)
+                .padding(.vertical,10).padding(.horizontal,10)
+                .background(Color.surface,in:RoundedRectangle(cornerRadius:16))
+                .overlay { RoundedRectangle(cornerRadius:16).strokeBorder(Color.line).allowsHitTesting(false) }
+                #endif
         }
     }
 
@@ -377,7 +382,8 @@ private struct FileListing: View {
                 #if os(iOS)
                 if grid {
                     VStack(alignment:.leading,spacing:5) {
-                        FileThumbnail(store:store,file:file,grid:true).id(file).id(store.session?.id)
+                        if file.playableAudio { AudioArtwork().frame(height:104) }
+                        else { FileThumbnail(store:store,file:file,grid:true).id(file).id(store.session?.id) }
                         Text(file.displayName).font(.copy).lineLimit(2).truncationMode(.middle)
                         if let size = file.size {
                             Text(ByteCountFormatter.string(fromByteCount:size,countStyle:.file)).font(.meta).foregroundStyle(Color.muted)
