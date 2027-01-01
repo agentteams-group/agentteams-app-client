@@ -708,6 +708,27 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testTaskLoadingKeepsContentPosition() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["AT_IOS_TASK_LOADING_TEST"] == "1",
+                          "Run the voice fixture and test with AT_IOS_TASK_LOADING_TEST=1.")
+        let app = try launchVoiceNavigation([])
+        app.buttons["工作台"].tap()
+        let card = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Audit")).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        card.tap()
+        let step = app.buttons["task.currentStep"]
+        XCTAssertTrue(step.waitForExistence(timeout: 5))
+        let title = app.staticTexts["Audit"].firstMatch
+        let spinner = app.activityIndicators["正在加载"]
+        XCTAssertTrue(spinner.waitForExistence(timeout: 2))
+        let top = title.frame.minY
+        let row = step.frame.minY
+        XCTAssertTrue(spinner.waitForNonExistence(timeout: 8))
+        XCTAssertEqual(title.frame.minY, top, accuracy: 1)
+        XCTAssertEqual(step.frame.minY, row, accuracy: 1)
+    }
+
+    @MainActor
     func testPreparingTaskKeepsDetailOpen() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["AT_IOS_PREPARING_TASK"] == "1",
                           "Launch a fresh voice_navigation.py with AT_IOS_PREPARING_TASK=1.")

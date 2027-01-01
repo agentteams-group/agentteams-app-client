@@ -271,6 +271,12 @@ class Fixture(BaseHTTPRequestHandler):
             '/api/v1/tasks/release': {'task': TASK | {'id': 'release', 'team': 'end-team', 'nodes': [{'id': 'check', 'taskId': 'check', 'title': '回归测试'}], 'artifacts': FILES}},
             '/api/v1/tasks/release/files': {'files': FILES},
         }
+        if os.getenv('AT_IOS_TASK_LOADING_TEST') == '1':
+            if url.path == '/api/v1/tasks/audit/meta':
+                return self.reply({'task_kind': 'main', 'status': 'blocked'})
+            if url.path == '/api/v1/tasks/audit/files':
+                time.sleep(4)
+                return self.reply({'files': []})
         if Fixture.large_graph and url.path == '/api/v1/tasks/release':
             # Overflow both axes even at the minimum zoom so the drag tests actual scrolling.
             nodes = responses[url.path]['task']['nodes']

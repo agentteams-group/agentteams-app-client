@@ -106,8 +106,20 @@ extension View {
         modifier(ComposerToolTarget(width: width, accessibilityWidth: accessibilityWidth))
     }
 
-    func detailBar(_ title: String) -> some View {
-        self.toolbar { ToolbarItem(placement: .principal) { Text(title).font(.bar) } }
+    func detailBar(_ title: String, loading: Bool = false) -> some View {
+        self.toolbar {
+            ToolbarItem(placement: .principal) {
+                Text(title).font(.bar)
+                    .overlay(alignment: .trailing) {
+                        if loading {
+                            ProgressView().controlSize(.small)
+                                .accessibilityLabel("正在加载")
+                                .alignmentGuide(.trailing) { _ in -8 }
+                                .allowsHitTesting(false)
+                        }
+                    }
+            }
+        }
         #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
         #endif
