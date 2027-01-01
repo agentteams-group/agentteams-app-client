@@ -42,6 +42,10 @@ struct TaskProgress {
         for node in nodes { add(node.title ?? node.id, status:node.status ?? "", nodeID:node.id) }
     }
 
+    init(groups: [TaskProgressGroup]) {
+        for group in groups { add(group.title, status:group.status) }
+    }
+
     static func index(_ records: [TaskRecord], complete: Bool) -> [String:Self] {
         guard complete else { return [:] }
         var result = [String:Self]()
@@ -49,6 +53,11 @@ struct TaskProgress {
             guard let parent = record.main_task_id ?? record.parent_task_id, !parent.isEmpty else { continue }
             let id = "\(record.team_id ?? "")/\(record.project_id ?? "")/\(parent)"
             result[id,default:Self(nodes:[])].add(record.title ?? record.task_id,status:record.status ?? "")
+        }
+        for record in records where record.task_kind == "main" {
+            guard let groups = record.progressGroups, !groups.isEmpty else { continue }
+            let id = "\(record.team_id ?? "")/\(record.project_id ?? "")/\(record.task_id)"
+            result[id] = Self(groups:groups)
         }
         return result
     }

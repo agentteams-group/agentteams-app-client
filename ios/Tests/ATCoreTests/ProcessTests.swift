@@ -659,3 +659,11 @@ extension ProcessTests {
         #expect(room.conversation(agents:[agent]).count == 2)
     }
 }
+
+@Test func groupedProgressKeepsExecutionCountsAndUsesStableSteps() throws {
+    let json = #"{"task":{"id":"main","progressGroups":[{"title":"QA","status":"planned","steps":["test","repeat"]}],"persist":{"mode":"follow_up","state":"tracking","generation":"a","details":{"done":18,"total":22,"groupDone":2,"groupTotal":6}}}}"#
+    let task = try JSONDecoder().decode(TaskSnapshot.self,from:Data(json.utf8)).task
+    #expect(task.persist?.progress == "阶段 2/6")
+    #expect(task.persist?.details?.total == 22)
+    #expect(task.progressGroups?.first?.steps == ["test","repeat"])
+}

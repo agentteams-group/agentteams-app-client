@@ -264,7 +264,7 @@ struct TaskDetailView: View {
     private var overviewCard: some View {
         let state = displayStatus
         let stage = TaskStage(status:state)
-        let progress = nodes.isEmpty ? store.taskProgress[task.id] : TaskProgress(nodes:nodes)
+        let progress = snapshot?.progressGroups.map { TaskProgress(groups:$0) } ?? (nodes.isEmpty ? store.taskProgress[task.id] : TaskProgress(nodes:nodes))
         let detail = BoardDates.detail(meta,stage:stage)
         let dates = BoardDates(created:detail.created ?? TaskEvent.date(record?.created_at),
                                finished:detail.finished ?? TaskEvent.date(record?.completed_at ?? record?.cancelled_at))
@@ -307,7 +307,7 @@ struct TaskDetailView: View {
             }
             layout {
                 if let p = progress, p.total > 0 {
-                    Text("子任务 · \(p.completed) / \(p.total)")
+                    Text((snapshot?.progressGroups == nil ? "子任务" : "阶段") + " · \(p.completed) / \(p.total)")
                     Text("\(Int((Double(p.completed)*100/Double(p.total)).rounded()))%").foregroundStyle(Color.muted)
                     if !size.isAccessibilitySize { Spacer() }
                 }
@@ -431,7 +431,32 @@ struct TaskDetailView: View {
                     fileRows(files)
                 }.padding(4).panel()
             }
-            if !nodes.isEmpty { nodeList(TaskNode.layers(nodes),title:"子任务").padding(4).panel() }
+            if let groups = snapshot?.progressGroups, !groups.isEmpty {
+                VStack(alignment:.leading,spacing:12) {
+                    Text("执行阶段").font(.bar)
+                    ForEach(groups.indices,id:\.self) { i in
+                        let group = groups[i]
+                        DisclosureGroup {
+                            ForEach(nodes.filter { group.steps.contains($0.id) }) { node in
+                                Button { selected = node } label: {
+                                    HStack {
+                                        Text(node.title ?? node.id).multilineTextAlignment(.leading)
+                                        Spacer()
+                                        Status(value:node.status ?? "")
+                                    }.font(.meta).frame(minHeight:44)
+                                }.buttonStyle(.plain)
+                            }
+                        } label: {
+                            HStack {
+                                Text(group.title).font(.copy)
+                                Spacer()
+                                Status(value:group.status).font(.meta)
+                                    .foregroundStyle(TaskStage(status:group.status).color)
+                            }.frame(minHeight:40)
+                        }
+                    }
+                }.padding(4).panel()
+            } else if !nodes.isEmpty { nodeList(TaskNode.layers(nodes),title:"子任务").padding(4).panel() }
             if snapshot?.handoffFailed == true && stage == .pending {
                 ErrorBanner(text:"任务启动失败，请查看任务事件。")
             }
