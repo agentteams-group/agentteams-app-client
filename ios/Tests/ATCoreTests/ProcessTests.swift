@@ -145,6 +145,49 @@ struct ProcessTests {
         #expect(rows[1].process?.calls == 1)
     }
 
+    @Test(arguments:["matrix-reply:one","task-reply:one"])
+    func durableReplyClosesStaleActivityWithOrWithoutTools(_ transaction:String) throws {
+        let notice = event(1,[],extra:["com.agentteams.execution":.object(["status":.string("running"),"run_id":.string("$origin")])])
+        let reply = event(3,[],extra:["msgtype":.string("m.text"),"body":.string("交付"),
+                                       "org.agentteams.run_id":.string(run),"org.agentteams.reply_txn":.string(transaction)])
+        for history in [[notice,reply],[event(2,[start]),reply],[notice,event(2,[start]),reply]] {
+            var room = ChatRoom(id:"!room:s")
+            room.ingest(history)
+            let saved = try #require(room.cachedHistory())
+            var restored = ChatRoom(id:"!room:s")
+            restored.ingest([reply])
+            restored.restoreHistory(saved)
+            for snapshot in [room,restored] {
+                let rows = snapshot.conversation(agents:[agent])
+                #expect(rows.count == 1)
+                #expect(rows.last?.message.id == "$3")
+                #expect(rows.last?.process?.active != true)
+                #expect(rows.last?.process?.showsLiveSteps != true)
+                #expect(rows.last?.eventIDs == Set(history.compactMap(\.event_id)))
+            }
+        }
+    }
+
+    @Test func ordinaryProgressTextDoesNotCloseLiveTools() {
+        var room = ChatRoom(id:"!room:s")
+        room.ingest([event(1,[start]),event(2,[],extra:["org.agentteams.run_id":.string(run),
+                     "body":.string("准备检查"),"msgtype":.string("m.text")])])
+        #expect(room.conversation(agents:[agent]).first?.process?.active == true)
+    }
+
+    @Test func noticesAndToolIdsAreScopedByThread() {
+        let thread:JSONValue = .object(["rel_type":.string("m.thread"),"event_id":.string("$root")])
+        let active:JSONValue = .object(["status":.string("running"),"run_id":.string("$origin")])
+        let done:JSONValue = .object(["status":.string("completed"),"run_id":.string("$origin")])
+        var room = ChatRoom(id:"!room:s")
+        room.ingest([event(1,[],extra:["com.agentteams.execution":active]),event(2,[thinking]),
+                     event(3,[start],extra:["m.relates_to":thread]),
+                     event(4,[],extra:["com.agentteams.execution":done,"m.relates_to":thread])])
+        let rows = room.conversation(agents:[agent])
+        #expect(rows.first?.process?.active == true)
+        #expect(rows.last?.process?.status == "completed")
+    }
+
     @Test func completionJoinsOnlyItsOwnVisibleAnswerAndRetainsTheAnchor() {
         var room = ChatRoom(id:"!room:s")
         let answer = event(1,[],extra:["msgtype":.string("m.text"),"body":.string("你好"),"org.agentteams.run_id":.string(run)])
@@ -229,6 +272,90 @@ struct ProcessTests {
         #expect(rows.compactMap(\.process).map(\.calls) == [0,1,1])
         #expect(room.conversation(agents:[]).allSatisfy { $0.process == nil })
         #expect(rows[3].message.segments.map { $0.process?.calls } == [nil,1,nil])
+    }
+
+    @Test func onlyLatestFoldOwnsLiveStatusAcrossHumanMessages() throws {
+        var room = ChatRoom(id:"!room:s")
+        var other = start
+        other["tool_call_id"] = .string("b")
+        var receipt = start
+        receipt["status"] = .string("succeeded")
+        let notice = event(1,[],extra:["com.agentteams.execution":.object(["status":.string("running"),"run_id":.string("$origin")])])
+        let history = [event(2,[start]),event(3,[],sender:"@me:s",extra:["body":.string("问 Leader")]),
+                       event(4,[other]),event(5,[receipt])]
+        room.ingest(history)
+        for withNotice in [false,true] {
+            if withNotice { room.ingest([notice]) }
+            let rows = room.conversation(agents:[agent])
+            #expect(rows.map(\.id) == ["$2","$3","$4"])
+            let prior = try #require(rows.first?.process)
+            #expect(prior.continued && prior.status == nil)
+            #expect(prior.steps.first?.data["status"] == .string("succeeded"))
+            #expect(rows.first?.eventIDs.contains("$5") == true)
+            let current = try #require(rows.last?.process)
+            #expect(!current.continued && current.steps.first?.running == true)
+            if withNotice { #expect(current.status == "running") }
+        }
+    }
+
+    @Test(arguments:["completed","failed","stopped","stopping"])
+    func terminalOrStoppingReceiptSurvivesLateStartAndHistoryReplay(_ phase:String) {
+        func notice(_ id:Int,_ status:String) -> MatrixEvent {
+            event(id,[],extra:["com.agentteams.execution":.object(["status":.string(status),"run_id":.string("$origin")])])
+        }
+        let history = [notice(1,"running"),event(2,[start]),event(3,[],sender:"@me:s",extra:["body":.string("补充")]),
+                       event(4,[thinking]),notice(5,phase),notice(6,"running")]
+        for split in 0...history.count {
+            var room = ChatRoom(id:"!room:s")
+            room.ingest(Array(history.suffix(from:split)))
+            room.ingest(Array(history.prefix(split)))
+            let rows = room.conversation(agents:[agent])
+            #expect(rows.last?.process?.status == phase)
+            #expect(rows.compactMap(\.process).allSatisfy { $0.status != "running" })
+        }
+    }
+
+    @Test func pagedHistoryAndReopeningChooseTheSameOwner() throws {
+        var next = start
+        next["tool_call_id"] = .string("next")
+        var receipt = start
+        receipt["status"] = .string("failed")
+        let events = [event(1,[],extra:["com.agentteams.execution":.object(["status":.string("running"),"run_id":.string("$origin")])]),
+                      event(2,[start]),event(3,[],sender:"@me:s",extra:["body":.string("问 Leader")]),
+                      event(4,[next]),event(5,[receipt])]
+        let cached = try JSONDecoder().decode([MatrixEvent].self,from:JSONEncoder().encode(events))
+        for split in 0...cached.count {
+            var room = ChatRoom(id:"!room:s")
+            room.ingest(Array(cached.dropFirst(split)))
+            room.previousBatch = "page"
+            room.prepend(Array(cached.prefix(split).reversed()),end:nil,from:"page")
+            for combine in [true,false] {
+                let rows = room.conversation(agents:[agent],combineSupplements:combine)
+                #expect(rows.filter { $0.process?.active == true }.map(\.id) == ["$4"])
+                #expect(rows.first?.process?.showsLiveSteps == false)
+                #expect(rows.first?.process?.failures == 1)
+                #expect(rows.last?.process?.showsLiveSteps == true)
+            }
+        }
+    }
+
+    @Test func mixedTextAndToolsShareOneLiveOwnerWithOtherRows() {
+        let text: [String:JSONValue] = ["type":.string("text"),"text":.string("解释")]
+        var another = start
+        another["tool_call_id"] = .string("b")
+        var room = ChatRoom(id:"!room:s")
+        room.ingest([event(1,[start,text,another])])
+        func processes() -> [RunProcess] {
+            room.conversation(agents:[agent]).flatMap { row in
+                if let process = row.process { return [process] }
+                return row.message.segments.compactMap(\.process)
+            }
+        }
+        #expect(processes().map(\.continued) == [true,false])
+        room.ingest([event(2,[thinking])])
+        #expect(processes().map(\.continued) == [true,true,false])
+        room.ingest([event(3,[["type":.string("end"),"kind":.string("completed")]])])
+        #expect(processes().allSatisfy { $0.status == "completed" })
     }
 
     @Test func toolReceiptsUpdateTheOriginalFoldAcrossOtherSpeakers() throws {
@@ -531,4 +658,12 @@ extension ProcessTests {
         room.ingest([progress(8,thread:"$other")])
         #expect(room.conversation(agents:[agent]).count == 2)
     }
+}
+
+@Test func groupedProgressKeepsExecutionCountsAndUsesStableSteps() throws {
+    let json = #"{"task":{"id":"main","progressGroups":[{"title":"QA","status":"planned","steps":["test","repeat"]}],"persist":{"mode":"follow_up","state":"tracking","generation":"a","details":{"done":18,"total":22,"groupDone":2,"groupTotal":6}}}}"#
+    let task = try JSONDecoder().decode(TaskSnapshot.self,from:Data(json.utf8)).task
+    #expect(task.persist?.progress == "阶段 2/6")
+    #expect(task.persist?.details?.total == 22)
+    #expect(task.progressGroups?.first?.steps == ["test","repeat"])
 }

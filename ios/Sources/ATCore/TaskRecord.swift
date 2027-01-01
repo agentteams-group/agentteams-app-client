@@ -9,6 +9,7 @@ public struct TaskIndex: Decodable, Sendable {
 
 public struct TaskRecord: Decodable, Sendable, Equatable {
     public let task_id: String
+    public var progressGroups: [TaskProgressGroup]? = nil
     public var persist: TaskPersist? = nil
     public var legacy_status: String? = nil
     public var legacy_project_id: String? = nil

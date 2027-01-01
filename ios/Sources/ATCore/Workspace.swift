@@ -1,5 +1,10 @@
 import Foundation
 
+public struct TaskProgressGroup: Decodable, Sendable, Equatable {
+    public let title, status: String
+    public let steps: [String]
+}
+
 public struct TaskPersist: Decodable, Sendable, Equatable {
     public let mode, state, generation: String
     public let goal, checkedAt, startedAt: String?
@@ -33,7 +38,7 @@ public struct TaskPersist: Decodable, Sendable, Equatable {
         return parts.joined(separator:" · ")
     }
     public struct Details: Decodable, Sendable, Equatable {
-        public let done, total: Int?
+        public let done, total, groupDone, groupTotal: Int?
     }
     public let details: Details?
     public var progress: String {
@@ -42,6 +47,9 @@ public struct TaskPersist: Decodable, Sendable, Equatable {
         if state == "usage_unavailable" { return "用量暂不可用，等待重新核对" }
         if state == "pending" { return "等待巡检" }
         if state == "unavailable" { return "暂时不可用" }
+        if let done = details?.groupDone, let total = details?.groupTotal, total > 0, done >= 0, done <= total {
+            return done == total ? "核对目标" : "阶段 \(done)/\(total)"
+        }
         if let done = details?.done, let total = details?.total, total > 0, done >= 0, done <= total {
             return done == total ? "核对目标" : "步骤 \(done)/\(total)"
         }
@@ -172,6 +180,7 @@ public struct TaskSnapshot: Decodable, Sendable {
         private let notifications: Notifications?
         package var handoffFailed: Bool { notifications?.handoff?.status == "failed" }
         public let nodes: [TaskNode]?
+        public let progressGroups: [TaskProgressGroup]?
         public let artifacts: [Artifact]?
         private let projectId: String?
 
