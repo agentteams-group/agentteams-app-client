@@ -479,6 +479,22 @@ final class SpeechInput {
     }
 }
 
+struct DictationPreference: View {
+    @AppStorage private var enabled: Bool
+
+    static func key(_ session: AccountSession) -> String {
+        "speech.\(session.controller.base.absoluteString).\(session.userID).dictation.autoCorrect"
+    }
+
+    init(session: AccountSession) {
+        _enabled = AppStorage(wrappedValue:true,Self.key(session))
+    }
+
+    var body: some View {
+        Toggle("中文语音输入自动纠偏",isOn:$enabled)
+    }
+}
+
 struct VoiceStatus: View {
     let voice: SpeechInput
     let scope, original: String
@@ -488,46 +504,37 @@ struct VoiceStatus: View {
     @State private var spoken = ""
     @State private var replacement = ""
     @State private var status = ""
-    @State private var confirming = false
     @State private var requested: UUID?
-    @AppStorage("speech.correctDictation.account") private var autoAccount = ""
     private var automatic: Bool {
-        !autoAccount.isEmpty && store.session?.id.uuidString == autoAccount
+        guard let session = store.session else { return false }
+        return UserDefaults.standard.object(forKey:DictationPreference.key(session)) as? Bool ?? true
     }
     let apply: (String, SpeechDraft.SendRequest?) -> Void
     @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         VStack(alignment:.leading,spacing:2) {
-            if !source.isEmpty, !voice.draft.busy, original == source || (original == replacement && !replacement.isEmpty) {
+            if !source.isEmpty, !voice.draft.busy, requested != nil || !status.isEmpty {
                 HStack {
                     if requested != nil {
                         ProgressView().controlSize(.small)
                         Text("正在纠偏…")
                         Spacer()
-                        Button("取消") { requested = nil }
+                        Button("取消") { clearCorrection() }
                     } else {
-                        if !status.isEmpty { Text(status).lineLimit(1) }
-                        if !replacement.isEmpty {
-                            Button("恢复原文") { apply(source,nil); replacement = ""; status = "" }
-                        } else {
-                            Button("智能纠偏") {
-                                if automatic { requested = UUID() } else { confirming = true }
+                        Text(status).lineLimit(1)
+                        Spacer()
+                        if !replacement.isEmpty && original == replacement {
+                            Button("恢复原文") {
+                                guard store.drafts[scope]?.text == replacement, !store.sending(in:room) else { return }
+                                apply(source,nil)
+                                clearCorrection()
                             }
                         }
-                        Spacer()
-                        if automatic { Button("关闭自动纠偏") { autoAccount = "" } }
                         Button { clearCorrection() } label: { Image(systemName:"xmark").frame(width:32,height:32) }
                             .accessibilityLabel("关闭纠偏提示")
                     }
                 }.buttonStyle(.plain).foregroundStyle(Color.accentColor).padding(.horizontal,10)
-                .confirmationDialog("智能纠偏",isPresented:$confirming,titleVisibility:.visible) {
-                    Button("仅本次") { requested = UUID() }
-                    Button("以后自动纠偏") { autoAccount = store.session?.id.uuidString ?? ""; requested = UUID() }
-                    Button("取消",role:.cancel) {}
-                } message: {
-                    Text("将本次口述文字、任务或会话标题及你最近两条文字消息交给当前工作区的语音模型校对。不上传录音，不自动发送。")
-                }
             }
             if !voice.presented && voice.draft.scope == scope, let failure = voice.draft.failure {
                 if size.isAccessibilitySize {
@@ -557,7 +564,7 @@ struct VoiceStatus: View {
         .task(id:requested) {
             guard let id = requested else { return }
             defer { if requested == id { requested = nil } }
-            guard let session = store.session,
+            guard automatic, let session = store.session, !store.sending(in:room),
                   let entry = store.drafts[scope], entry.text == source,
                   let conversation = store.matrix.rooms[room], !conversation.encrypted else { return }
             let context = conversation.chineseSpeechContext(user:session.userID,
@@ -566,8 +573,9 @@ struct VoiceStatus: View {
                 let result = try await store.api.correctDictation(spoken,context:context,session:session)
                 guard !Task.isCancelled, id == requested, session.id == store.session?.id,
                       store.drafts[scope]?.transaction == entry.transaction, !voice.draft.busy,
+                      automatic, !store.sending(in:room), store.matrix.rooms[room]?.encrypted == false,
                       source.hasSuffix(spoken) else { return }
-                guard result != spoken else { status = "未发现需修改的词"; return }
+                guard result != spoken else { clearCorrection(); return }
                 replacement = String(source.dropLast(spoken.count)) + result
                 status = "已纠偏"
                 apply(replacement,nil)
@@ -618,10 +626,10 @@ struct VoiceStatus: View {
         guard !words.isEmpty else { return }
         let full = content == nil ? text : original + (original.isEmpty ? "" : " ") + words
         apply(full,send)
-        if send == nil, chinese, store.matrix.rooms[room]?.encrypted == false {
+        if send == nil, chinese, automatic, store.matrix.rooms[room]?.encrypted == false {
             source = full
             spoken = words
-            if automatic { requested = UUID() }
+            requested = UUID()
         }
     }
 }
