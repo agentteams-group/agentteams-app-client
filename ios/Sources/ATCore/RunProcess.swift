@@ -526,9 +526,21 @@ extension ChatRoom {
         // reasoning heartbeat. Preserve its text and order, with one live status
         // owned by the matching execution or process, including supplements.
         var result = rows.enumerated().compactMap { joined.contains($0.offset) ? nil : $0.element }
-        for row in result where row.process != nil {
-            let origin = row.processOrigin ?? row.message
-            if let run = origin.runID { statusOwners.insert(ProcessScope(origin,run:run).turn) }
+        // A Human message can split one run into several cards. Decide ownership
+        // after joins so a late tool receipt updates its original row without
+        // taking live controls back from the latest visible card.
+        var visibleRuns = Set<RunKey>()
+        for index in result.indices.reversed() where result[index].process != nil {
+            let origin = result[index].processOrigin ?? result[index].message
+            guard let run = origin.runID, !run.isEmpty else { continue }
+            let turn = ProcessScope(origin,run:run).turn
+            statusOwners.insert(turn)
+            guard !visibleRuns.insert(turn).inserted else { continue }
+            let status = result[index].process?.status
+            if status == nil || status == "running" || status == "stopping" {
+                result[index].process?.continued = true
+                result[index].process?.status = nil
+            }
         }
         for index in result.indices {
             let message = result[index].message

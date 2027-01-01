@@ -231,6 +231,30 @@ struct ProcessTests {
         #expect(rows[3].message.segments.map { $0.process?.calls } == [nil,1,nil])
     }
 
+    @Test func onlyLatestFoldOwnsLiveStatusAcrossHumanMessages() throws {
+        var room = ChatRoom(id:"!room:s")
+        var other = start
+        other["tool_call_id"] = .string("b")
+        var receipt = start
+        receipt["status"] = .string("succeeded")
+        let notice = event(1,[],extra:["com.agentteams.execution":.object(["status":.string("running"),"run_id":.string("$origin")])])
+        let history = [event(2,[start]),event(3,[],sender:"@me:s",extra:["body":.string("问 Leader")]),
+                       event(4,[other]),event(5,[receipt])]
+        room.ingest(history)
+        for withNotice in [false,true] {
+            if withNotice { room.ingest([notice]) }
+            let rows = room.conversation(agents:[agent])
+            #expect(rows.map(\.id) == ["$2","$3","$4"])
+            let prior = try #require(rows.first?.process)
+            #expect(prior.continued && prior.status == nil)
+            #expect(prior.steps.first?.data["status"] == .string("succeeded"))
+            #expect(rows.first?.eventIDs.contains("$5") == true)
+            let current = try #require(rows.last?.process)
+            #expect(!current.continued && current.steps.first?.running == true)
+            if withNotice { #expect(current.status == "running") }
+        }
+    }
+
     @Test func toolReceiptsUpdateTheOriginalFoldAcrossOtherSpeakers() throws {
         var room = ChatRoom(id:"!room:s")
         var another = start
