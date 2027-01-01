@@ -245,7 +245,7 @@ extension ChatRoom {
         }
         let all = messages
         var wakes: [String: String] = [:]
-        var notices = [String:(phase:Int, id:String)]()
+        var notices = [RunKey:(phase:Int, id:String)]()
         // Supplements split live text, but the persisted answer closes the entire turn.
         var finals = [RunKey:String]()
         var segments = [AnswerKey:[ChatMessage]]()
@@ -261,12 +261,12 @@ extension ChatRoom {
             }
             if m.assistantWake { wakes["codex:message:\(id):\(m.id)"] = m.sender }
             guard let data = m.execution, let run = data["run_id"]?.string else { continue }
-            let key = m.sender + "/" + run
+            let key = RunKey(sender:m.sender,run:run,thread:m.threadID)
             let phase = Execution.phases[data["status"]?.string ?? ""] ?? -1
             if let prior = notices[key], prior.phase >= phase { continue }
             notices[key] = (phase,m.id)
         }
-        var tools = Set<String>()
+        var tools = [AnswerKey:Set<String>]()
         var previews = Set<AnswerKey>()
         let visible = all.reversed().filter { m in
             if m.assistantWake { return false }
@@ -275,13 +275,13 @@ extension ChatRoom {
             if m.body.isEmpty && m.blocks.isEmpty && m.execution == nil && m.attachment == nil &&
                 m.content["org.agentteams.approval"] == nil && m.content["org.agentteams.answer_preview"] == nil { return false }
             if m.content["com.agentteams.control"]?.object?["action"] == .string("stop") { return false }
-            if let run = m.execution?["run_id"]?.string { return notices[m.sender + "/" + run]?.id == m.id }
+            if let run = m.execution?["run_id"]?.string { return notices[RunKey(sender:m.sender,run:run,thread:m.threadID)]?.id == m.id }
             guard let run = m.runID, !run.isEmpty else { return true }
             if m.blocks.count == 1, let block = m.blocks.first {
                 // The conversation fold consumes these markers to close the matching progress row.
                 if mergeTools, RunEnd(block)?.status == "completed", m.attachment == nil { return false }
                 if mergeTools, block["type"] == .string("tool_call"), let call = block["tool_call_id"]?.string, !call.isEmpty {
-                    return tools.insert(m.sender + "/" + run + "/" + call).inserted
+                    return tools[AnswerKey(m,run),default:[]].insert(call).inserted
                 }
             }
             if m.content["org.agentteams.answer_preview"] == .bool(true) {
