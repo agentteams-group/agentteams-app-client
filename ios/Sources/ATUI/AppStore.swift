@@ -469,6 +469,14 @@ public final class AppStore {
         }
     }
 
+    // The home shell needs no room data. Keep the other tabs behind the
+    // original session and timeline checks until access has been established.
+    var waitsForInitialConnection: Bool {
+        selectedTab != 3 && (profile == nil || matrix.nextBatch == nil)
+    }
+
+    var homeSyncPending: Bool { profile == nil || matrix.nextBatch == nil || !refreshed }
+
     var initialConnectionError: String? {
         guard profile == nil || matrix.nextBatch == nil, syncLimitedUntil == nil else { return nil }
         return syncError ?? (profile == nil ? resourceErrors.first : nil)
@@ -618,31 +626,9 @@ public final class AppStore {
         }
         guard session?.id == s.id, !Task.isCancelled else { return }
         if profile?.permissionLevel != 1 && !managers.isEmpty { managers = [] }
-        do {
-            let value = try await api.teams(s)
-            guard session?.id == s.id, !Task.isCancelled else { return }
-            if teams != (value.teams ?? []) { teams = value.teams ?? [] }
-        } catch {
-            guard session?.id == s.id, !Task.isCancelled else { return }
-            if case APIError.http(403,_) = error { teams = [] }
-            failures.append("团队：\(error.localizedDescription)")
-        }
-        if profile?.permissionLevel == 1 {
-            do {
-                let value = try await api.managers(s)
-                guard session?.id == s.id, !Task.isCancelled else { return }
-                if managers != (value.managers ?? []) { managers = value.managers ?? [] }
-            } catch {
-                guard session?.id == s.id, !Task.isCancelled else { return }
-                if case APIError.http(403,_) = error { managers = [] }
-                failures.append("Manager：\(error.localizedDescription)")
-            }
-        }
-        do {
-            let value = try await api.workers(s)
-            guard session?.id == s.id, !Task.isCancelled else { return }
-            if workers != (value.workers ?? []) { workers = value.workers ?? [] }
-        } catch { failures.append("助手：\(error.localizedDescription)") }
+        // These requests are independent once /me has validated the session.
+        async let teamRequest = api.teams(s)
+        async let workerRequest = api.workers(s)
         var boardFailure: String?
         func boardMessage(_ error: Error) -> String {
             if case APIError.http(403,_) = error { return "没有查看任务的权限" }
@@ -673,6 +659,31 @@ public final class AppStore {
             failures.append("任务列表：\(error.localizedDescription)")
         }
         guard session?.id == s.id, !Task.isCancelled else { return }
+        do {
+            let value = try await teamRequest
+            guard session?.id == s.id, !Task.isCancelled else { return }
+            if teams != (value.teams ?? []) { teams = value.teams ?? [] }
+        } catch {
+            guard session?.id == s.id, !Task.isCancelled else { return }
+            if case APIError.http(403,_) = error { teams = [] }
+            failures.append("团队：\(error.localizedDescription)")
+        }
+        if profile?.permissionLevel == 1 {
+            do {
+                let value = try await api.managers(s)
+                guard session?.id == s.id, !Task.isCancelled else { return }
+                if managers != (value.managers ?? []) { managers = value.managers ?? [] }
+            } catch {
+                guard session?.id == s.id, !Task.isCancelled else { return }
+                if case APIError.http(403,_) = error { managers = [] }
+                failures.append("Manager：\(error.localizedDescription)")
+            }
+        }
+        do {
+            let value = try await workerRequest
+            guard session?.id == s.id, !Task.isCancelled else { return }
+            if workers != (value.workers ?? []) { workers = value.workers ?? [] }
+        } catch { failures.append("助手：\(error.localizedDescription)") }
         var pending: [WorkItem] = []
         for team in teams {
             do { pending += try await api.attention(s, team:team) }

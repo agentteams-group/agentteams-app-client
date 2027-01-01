@@ -32,6 +32,21 @@ struct SessionTests {
         return (store,vault)
     }
 
+    @Test func homeDoesNotWaitForTheFirstRoomSync() throws {
+        let (store,_) = try setup()
+        store.selectedTab = 3
+        #expect(!store.waitsForInitialConnection && store.homeSyncPending)
+        store.profile = Profile(name:"alice",permissionLevel:1,accessibleTeams:nil)
+        #expect(!store.waitsForInitialConnection && store.homeSyncPending)
+        for tab in 0...2 {
+            store.selectedTab = tab
+            #expect(store.waitsForInitialConnection)
+        }
+        store.selectedTab = 3
+        store.syncError = "offline"
+        #expect(store.initialConnectionError == "offline")
+    }
+
     @Test func homeSeparatesNewFromUnreadAndResumesLastOutgoingChat() throws {
         let (store,_) = try setup()
         store.profile = Profile(name:"alice",permissionLevel:1,accessibleTeams:nil)
