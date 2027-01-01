@@ -418,10 +418,6 @@ extension JSONValue {
 
 private extension RunProcess {
     var actionTitle: String { current["type"] == .string("thinking") ? "思考摘要" : toolAction(current).0 }
-    var active: Bool {
-        guard !continued else { return false }
-        return status == "running" || (status == nil && (steps.last?.data["activity_only"] == .bool(true) || steps.contains(where: \.running)))
-    }
     var statusTitle: String { status.flatMap { runStatus[$0] } ?? (active ? "执行中" : "执行过程") }
 }
 
@@ -676,7 +672,7 @@ struct ProcessView: View {
         let counts = process.counts(for:rows)
         let active = process.active
         let wait = active ? store.runWait(message,room:roomID) : nil
-        let running = active && wait == nil && !process.continued
+        let running = active && wait == nil
         #if os(iOS)
         let compactHeader = !active && !expanded && !size.isAccessibilitySize && !voiceOver
         #else
@@ -753,7 +749,7 @@ struct ProcessView: View {
                                 let row = rows[index]
                                 let match = searchSummary == row.id
                                 ToolView(disclosure:disclosure,step:row,
-                                         ended:process.continued || (process.status.map { $0 != "running" && $0 != "stopping" } ?? false),
+                                         ended:!process.showsLiveSteps,
                                          nested:!group.name.isEmpty,timed:timed,largeTargets:voiceOver || searchSummary != nil,
                                          match:match,first:row.id == rows.first?.id,last:row.id == rows.last?.id).id(row.id)
                                     .overlay {

@@ -1,7 +1,7 @@
 import Foundation
 
 public struct Execution: Equatable, Sendable, Identifiable {
-    fileprivate static let phases = ["running":0, "stopping":1, "stopped":2, "completed":2, "failed":2, "unavailable":2]
+    static let phases = ["running":0, "stopping":1, "stopped":2, "completed":2, "failed":2, "unavailable":2]
     public let agent, run, status: String
     public let group, steer, stop, media: Bool
     fileprivate var messageRunID: String?
