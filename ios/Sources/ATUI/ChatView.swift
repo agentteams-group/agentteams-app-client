@@ -393,7 +393,7 @@ struct ChatView: View {
         return measuredFill
     }
 
-    var body: some View {
+    private var visibleConversation: some View {
         conversationWithNavigation
         .overlay(alignment:.leading) {
             if let parent = store.topicParent(destination) {
@@ -424,6 +424,10 @@ struct ChatView: View {
             historyPull?.cancel(); visible = false; showMentions = false; restoreAnchor = nil
         }
         .onChange(of:key) { _,_ in historyPull?.cancel() }
+    }
+
+    private var interactiveConversation: some View {
+        visibleConversation
         .onChange(of:voiceAction?.wrappedValue, initial:true) { _, action in
             guard let action,
                   case .room(let current) = store.path.last, current.id == destination.id else { return }
@@ -490,13 +494,21 @@ struct ChatView: View {
         .onChange(of:timelineCovered) { _, covered in
             if !covered { acknowledge() }
         }
+    }
+
+    var body: some View {
+        interactiveConversation
         .task(id:searchTarget) {
             guard let id = searchTarget else { return }
             roomError = nil
             await locate(id)
             guard !Task.isCancelled else { return }
-            failedSearchTarget = roomError == nil ? nil : id
-            if roomError != nil { searchTarget = nil }
+            if roomError != nil {
+                failedSearchTarget = id
+                searchTarget = nil
+            } else {
+                failedSearchTarget = nil
+            }
         }
         // Bind each task to the layout that created it. A cancelled task for
         // the previous layout must never claim the newly measured cursor.
