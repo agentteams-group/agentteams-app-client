@@ -203,7 +203,9 @@ struct FileRow: View {
                 default: .muted
                 }
                 #if os(iOS)
-                if file.hasThumbnail {
+                if file.playableAudio {
+                    AudioArtwork().frame(width:chat ? chatIconSize : 52,height:chat ? chatIconSize : 52)
+                } else if file.hasThumbnail {
                     FileThumbnail(store:store,file:file).id(file).id(store.session?.id)
                 } else {
                     extensionBadge(ext,tone:tone)
@@ -218,7 +220,7 @@ struct FileRow: View {
                     #endif
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(file.displayName).fontWeight(chat ? .semibold : nil)
+                Text(file.displayName).fontWeight(chat || browser ? .semibold : nil)
                     #if os(iOS)
                     .lineLimit(largeText ? nil : (chat ? 1 : 2))
                     #else
@@ -232,6 +234,9 @@ struct FileRow: View {
                     HStack {
                         Text(ext)
                         if let size = file.size { Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)) }
+                    }
+                    if browser, SaveDirectory.storedName(file.name) != nil {
+                        Text("· " + file.name.prefix(6)).monospaced().accessibilityLabel("存储编号 " + file.name.prefix(6))
                     }
                     if showOrigin, let origin { Text(origin).lineLimit(largeText ? nil : 1) }
                 }.foregroundStyle(Color.muted).font(.meta)
@@ -480,6 +485,53 @@ private struct FilePreviewPage: View {
 
     var body: some View {
         Group {
+            #if os(iOS)
+            if file.playableAudio, !PreviewLimit.exceeded(ext,size:download?.size), failure == nil {
+                let name = (file.displayName as NSString).lastPathComponent
+                InlineAudio(title:(name as NSString).deletingPathExtension,
+                            details:{ AnyView(filePanel) }) {
+                    if download == nil { await load() }
+                    guard let download, !PreviewLimit.exceeded(ext,size:download.size) else { return nil }
+                    return download
+                }
+            } else { filePanel }
+            #else
+            filePanel
+            #endif
+        }
+        #if os(iOS)
+        .toolbar {
+            if wideSlides {
+                ToolbarItem(placement:.topBarTrailing) {
+                    Button("文件操作",systemImage:showingActions ? "xmark" : "ellipsis") {
+                        showingActions.toggle()
+                    }
+                }
+            }
+        }
+        .onChange(of:wideSlides) { _, _ in showingActions = false }
+        #endif
+        .task(id: retry) {
+            #if os(iOS)
+            // The player owns loading so its controls appear before the network round trip.
+            if file.playableAudio {
+                if retry > 0 { failure = nil }
+                return
+            }
+            #endif
+            if !file.isVideo && download == nil { await load() }
+        }
+        .onChange(of:store.session?.id) { _, id in
+            guard id != nil else { return }
+            if sessionExpired {
+                sessionExpired = false
+                state = "已重新验证，请再次选择要保存的团队。"
+            }
+        }
+    }
+
+    private var filePanel: some View {
+        Group {
             VStack(alignment: .leading, spacing: 6) {
                 if !hideDetails {
                     HStack {
@@ -516,7 +568,10 @@ private struct FilePreviewPage: View {
                         }
                     }.font(.meta).foregroundStyle(Color.muted)
                     if file.displayName != file.name || file.name.contains("/") {
-                        DisclosureGroup("存储文件名") { Text(file.name).textSelection(.enabled) }.font(.meta)
+                        VStack(alignment:.leading,spacing:3) {
+                            Text("存储文件名").foregroundStyle(Color.muted)
+                            Text(file.name).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+                        }.font(.meta).padding(.vertical,6)
                     }
                 }
                 if sessionExpired { Text("登录已过期，请重新登录工作区。") }
@@ -540,8 +595,7 @@ private struct FilePreviewPage: View {
                         Label("已下载原件，文件超过预览上限。",systemImage:"arrow.down.doc")
                     } else {
                         #if os(iOS)
-                        if file.playableAudio { InlineAudio { download }.id(url) }
-                        else { PreviewContent(url:url,source:source) }
+                        if !file.playableAudio { PreviewContent(url:url,source:source) }
                         #else
                         PreviewContent(url:url,source:source)
                         #endif
@@ -597,26 +651,6 @@ private struct FilePreviewPage: View {
                 .padding(.horizontal, hideDetails ? 0 : 14)
                 .background { if hideDetails { Color.canvas.ignoresSafeArea() } }
                 .detailBar((file.displayName as NSString).lastPathComponent)
-        }
-        #if os(iOS)
-        .toolbar {
-            if wideSlides {
-                ToolbarItem(placement:.topBarTrailing) {
-                    Button("文件操作",systemImage:showingActions ? "xmark" : "ellipsis") {
-                        showingActions.toggle()
-                    }
-                }
-            }
-        }
-        .onChange(of:wideSlides) { _, _ in showingActions = false }
-        #endif
-        .task(id: retry) { if !file.isVideo && download == nil { await load() } }
-        .onChange(of:store.session?.id) { _, id in
-            guard id != nil else { return }
-            if sessionExpired {
-                sessionExpired = false
-                state = "已重新验证，请再次选择要保存的团队。"
-            }
         }
     }
 

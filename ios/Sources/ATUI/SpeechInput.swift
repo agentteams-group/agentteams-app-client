@@ -451,6 +451,7 @@ final class SpeechInput {
     private func capture(_ recognizer:SFSpeechRecognizer?,localOnly:Bool) {
         do {
             let audio = AVAudioSession.sharedInstance()
+            PreviewAudioSession.beginRecording(self)
             try audio.setCategory(.record,mode:.measurement)
             try audio.setActive(true)
             active = true
@@ -558,6 +559,7 @@ final class SpeechInput {
     }
 
     private func endAudio() {
+        if PreviewAudioSession.recording === self { PreviewAudioSession.recording = nil }
         engine?.stop()
         engine?.inputNode.removeTap(onBus:0)
         engine = nil
