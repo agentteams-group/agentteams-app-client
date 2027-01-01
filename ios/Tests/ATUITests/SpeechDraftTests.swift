@@ -198,3 +198,42 @@ struct SpeechDraftTests {
         #expect(empty.accepted == nil)
     }
 }
+
+struct LongDictationTests {
+    @Test func accumulatedSpeechSurvivesRecognitionRestarts() {
+        var speech = DictationTranscript()
+        var expected = ""
+        for index in 1...16 {
+            let sentence = "这是第\(index)段长语音。"
+            speech.update("这是",first:0,last:1)
+            speech.update(sentence,first:0,last:38)
+            speech.update("",first:0,last:0)
+            expected += sentence
+            #expect(speech.text == expected)
+            speech.commit()
+        }
+        var draft = SpeechDraft(scope:"chat",phase:.recording)
+        draft.receive(id:draft.id,text:speech.text,final:false)
+        draft.interrupt()
+        #expect(draft.takeTranscript(for:"chat",addingTo:"原草稿",usePartial:true) == "原草稿 " + expected)
+    }
+    @Test func partialRewritesAndSlidingSuffix() {
+        var speech = DictationTranscript()
+        speech.update("请调整时常",first:0,last:2)
+        speech.update("请调整时长",first:0,last:2)
+        speech.update("时长然后再继续",first:1,last:4)
+        #expect(speech.text == "请调整时长然后再继续")
+        speech.update("保留所有内容",first:5,last:7)
+        #expect(speech.text == "请调整时长然后再继续保留所有内容")
+    }
+    @Test func shorterPartialDoesNotDiscardLongPrefix() {
+        var speech = DictationTranscript()
+        speech.update("我们先核对第一轮的测试结果",first:0,last:12)
+        speech.update("再看看",first:0,last:1)
+        speech.update("再看看权限",first:0,last:3)
+        #expect(speech.text == "我们先核对第一轮的测试结果再看看权限")
+        speech.commit()
+        speech.update("不要合并",first:0,last:2)
+        #expect(speech.text.hasSuffix("权限不要合并"))
+    }
+}

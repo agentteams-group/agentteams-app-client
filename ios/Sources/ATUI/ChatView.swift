@@ -1250,7 +1250,7 @@ struct ChatView: View {
                 }
             }
             #if os(iOS)
-            VoiceStatus(voice:voice,scope:key,original:draft.text) { text, request in
+            VoiceStatus(voice:voice,scope:key,original:draft.text,store:store,room:destination.id) { text, request in
                 let unchanged = request?.transaction == store.drafts[key]?.transaction
                 draft.text = text
                 if #available(iOS 18, *) { selection = text.endIndex..<text.endIndex }

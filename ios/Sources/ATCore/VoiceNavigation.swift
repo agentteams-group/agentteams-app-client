@@ -436,3 +436,48 @@ extension APIClient {
             body:body)
     }
 }
+
+// Preserve whitespace at boundaries and stay below the Controller's scalar limit.
+package enum SpeechChunks {
+    package static func split(_ text:String) -> [String] {
+        var parts = [String]()
+        var rest = text[...]
+        while rest.unicodeScalars.count > 240 {
+            var stop = rest.startIndex
+            var boundary: String.Index?
+            var count = 0
+            while stop < rest.endIndex {
+                let character = rest[stop]
+                count += character.unicodeScalars.count
+                if count > 240 { break }
+                stop = rest.index(after:stop)
+                if "。！？；，.!?;\n ".contains(character) { boundary = stop }
+            }
+            let end = boundary ?? (stop == rest.startIndex ? rest.index(after:stop) : stop)
+            parts.append(String(rest[..<end]))
+            rest = rest[end...]
+        }
+        if !rest.isEmpty { parts.append(String(rest)) }
+        return parts
+    }
+}
+
+extension APIClient {
+    package func correctDictation(_ text:String, context:JSONValue?, session:AccountSession) async throws -> String {
+        var output = ""
+        for part in SpeechChunks.split(text) {
+            try Task.checkCancellation()
+            let phrase = part.trimmingCharacters(in:.whitespacesAndNewlines)
+            guard !phrase.isEmpty, let range = part.range(of:phrase) else { output += part; continue }
+            var body: [String:JSONValue] = ["text":.string(phrase),"page":.string("chat"),"mode":.string("dictation")]
+            body["context"] = context
+            let result = try await request(VoiceIntent.self,server:session.controller,
+                path:["api","v1","navigation","resolve"],token:session.accessToken,method:"POST",body:body)
+            guard result.action == "draft" else { throw URLError(.cannotParseResponse) }
+            if let fixed = result.correctedText, !fixed.isEmpty {
+                output += part.replacingCharacters(in:range,with:fixed)
+            } else { output += part }
+        }
+        return output
+    }
+}

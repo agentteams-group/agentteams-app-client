@@ -1281,3 +1281,11 @@ private extension URLRequest {
         return data
     }
 }
+
+@Test func longDictationChunkBoundariesKeepEveryCharacter() {
+    let input = String(repeating:"第一行，校对 PR #1820。\n 第二行👩🏽‍💻，请别合并！",count:90) + String(repeating:"测",count:600)
+    let pieces = SpeechChunks.split(input)
+    #expect(pieces.count > 10)
+    #expect(pieces.allSatisfy { !$0.isEmpty && $0.unicodeScalars.count <= 240 })
+    #expect(pieces.joined() == input)
+}

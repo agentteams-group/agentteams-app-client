@@ -16,6 +16,53 @@ enum SpeechLanguage: String, CaseIterable {
     }
 }
 
+// Partial hypotheses normally revise the same audio. A timestamp jump or a
+// recognizer reset starts a fresh span; never replace already committed spans.
+struct DictationTranscript {
+    var committed = ""
+    var current = ""
+    private var end: TimeInterval = 0
+    private var start: TimeInterval = 0
+    var text: String { Self.join(committed,current) }
+
+    static func join(_ a:String,_ b:String) -> String {
+        guard let left = a.last, let right = b.first else { return a + b }
+        return a + (left.isASCII && right.isASCII && !left.isWhitespace && !right.isPunctuation ? " " : "") + b
+    }
+
+    mutating func commit() {
+        committed = text
+        current = ""
+        end = 0
+        start = 0
+    }
+
+    mutating func update(_ raw:String, first:TimeInterval, last:TimeInterval) {
+        let value = raw.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !value.isEmpty else { return }
+        // Some recognizers publish a sliding suffix after a pause. Keep the
+        // prefix and replace the overlapping words only once.
+        let nextSpan = end > 0 && first >= end - 0.06 && last > end
+        let moved = first > start + 0.4 && last >= end && end > 0
+        let reset = current.count >= 6 && value.count * 2 < current.count &&
+            !value.hasPrefix(String(current.prefix(2))) && !current.hasPrefix(value)
+        if !current.isEmpty && !value.hasPrefix(current) && (nextSpan || moved || reset) {
+            if !nextSpan {
+                for count in stride(from:min(current.count,value.count),through:2,by:-1) {
+                    if current.suffix(count) == value.prefix(count) {
+                        current.removeLast(count)
+                        break
+                    }
+                }
+            }
+            commit()
+            current = value
+        } else { current = value }
+        start = first
+        end = last
+    }
+}
+
 struct SpeechDraft {
     enum Phase { case ready, requesting, recording, transcribing, editing }
     struct SendRequest {
@@ -147,6 +194,25 @@ struct RecordingControls: View {
 #if os(iOS)
 import Speech
 
+// The tap keeps recording during recognition handoff. Swap the destination
+// before closing a request, so each PCM buffer belongs to exactly one segment.
+private final class SpeechFeed: @unchecked Sendable {
+    private let lock = NSLock()
+    private var target: SFSpeechAudioBufferRecognitionRequest?
+    func append(_ buffer:AVAudioPCMBuffer) {
+        lock.lock()
+        defer { lock.unlock() }
+        target?.append(buffer)
+    }
+    func swap(_ next:SFSpeechAudioBufferRecognitionRequest?) {
+        lock.lock()
+        let old = target
+        target = next
+        lock.unlock()
+        old?.endAudio()
+    }
+}
+
 @MainActor @Observable
 final class SpeechInput {
     var draft = SpeechDraft()
@@ -158,6 +224,14 @@ final class SpeechInput {
     private var recognizer: SFSpeechRecognizer?
     private var job: SFSpeechRecognitionTask?
     private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var feed = SpeechFeed()
+    private var rolling = false
+    private var transcript = DictationTranscript()
+    private var generation = UUID()
+    private var nextRequest: SFSpeechAudioBufferRecognitionRequest?
+    private var rotation: Task<Void,Never>?
+    private var consecutiveErrors = 0
+    private var incomplete = false
     private var active = false
     var local: Bool { recognizer?.supportsOnDeviceRecognition == true }
     private(set) var showSettings = false
@@ -180,7 +254,7 @@ final class SpeechInput {
         recognizer = SFSpeechRecognizer(locale:language.locale)
     }
 
-    func start(localOnly: Bool, prompt: UUID) async {
+    func start(localOnly: Bool, prompt: UUID, dictating:Bool = false) async {
         guard draft.phase == .ready, draft.id == prompt, !Task.isCancelled else { return }
         draft = SpeechDraft(scope:draft.scope,language:draft.language)
         guard let recognizer else { draft.fail("当前语言不支持语音识别，请切换语言。"); return }
@@ -201,6 +275,10 @@ final class SpeechInput {
             draft.fail("本地转写暂不可用，未开始录音。")
             return
         }
+        rolling = dictating
+        transcript = DictationTranscript()
+        consecutiveErrors = 0
+        incomplete = false
         capture(recognizer,localOnly:localOnly)
     }
 
@@ -211,6 +289,7 @@ final class SpeechInput {
         let allowed = await AVAudioApplication.requestRecordPermission()
         guard draft.id == id, !Task.isCancelled else { return }
         guard allowed else { denied("使用麦克风"); return }
+        rolling = false
         capture(nil,localOnly:false)
     }
 
@@ -245,10 +324,13 @@ final class SpeechInput {
             let wav = recognizer == nil ? SpeechWAV(format:format) : nil
             guard request != nil || wav != nil else { throw SpeechWAV.Failure.conversion }
             recording = wav
+            let feed = SpeechFeed()
+            self.feed = feed
+            feed.swap(request)
             let wave = SpeechWaveform()
             waveform = wave
             input.installTap(onBus:0,bufferSize:1024,format:format) { buffer, _ in
-                request?.append(buffer)
+                feed.append(buffer)
                 wav?.append(buffer)
                 let level = SpeechWaveform.rms(buffer)
                 let seconds = Double(buffer.frameLength) / buffer.format.sampleRate
@@ -261,25 +343,94 @@ final class SpeechInput {
         } catch { draft.fail("无法开始录音，请检查麦克风。"); release() }
     }
 
-    func recognize(_ request: SFSpeechAudioBufferRecognitionRequest, using recognizer: SFSpeechRecognizer) {
+    private func recognize(_ request: SFSpeechAudioBufferRecognitionRequest, using recognizer: SFSpeechRecognizer) {
         self.request = request
         self.recognizer = recognizer
         let id = draft.id
-        started = Date()
-        presented = false
-        draft.phase = .recording
+        let token = UUID()
+        generation = token
+        if started == nil && draft.phase == .requesting {
+            started = Date()
+            presented = false
+            draft.phase = .recording
+        }
+        if rolling {
+            request.taskHint = .dictation
+            request.contextualStrings = ["AgentTeams","Leader","Worker","MCP","QA","Docker","GitHub","PR","架构师","Controller","Harness","Matrix"]
+            request.addsPunctuation = true
+        }
         job = recognizer.recognitionTask(with:request) { [weak self] result, error in
             let text = result?.bestTranscription.formattedString ?? ""
+            let segments = result?.bestTranscription.segments
+            let first = segments?.first?.timestamp ?? 0
+            let last = segments?.last.map { $0.timestamp + $0.duration } ?? 0
             let final = result?.isFinal == true
             let failed = error != nil
             Task { @MainActor in
-                guard let self, self.draft.id == id,
+                guard let self, self.draft.id == id, self.generation == token,
                       self.draft.phase == .recording || self.draft.phase == .transcribing else { return }
-                self.draft.receive(id:id,text:text,final:final)
+                var value = text
+                if self.rolling {
+                    self.transcript.update(text,first:first,last:last)
+                    value = self.transcript.text
+                    if !text.isEmpty { self.consecutiveErrors = 0 }
+                    if (final || failed) && (self.draft.phase == .recording || self.nextRequest != nil) {
+                        self.draft.receive(id:id,text:value,final:false)
+                        if failed && !final && self.nextRequest == nil {
+                            self.incomplete = true
+                            self.consecutiveErrors += 1
+                            if self.consecutiveErrors > 2 {
+                                self.draft.fail("识别中断，已保留转写。")
+                                self.release()
+                                return
+                            }
+                        }
+                        self.advance()
+                        return
+                    }
+                }
+                self.draft.receive(id:id,text:value,final:final)
+                if final && self.rolling && self.incomplete { self.draft.fail("识别曾中断，已保留转写，请核对。") }
                 if failed && !final { self.draft.fail("转写中断，请检查识别结果或重试。") }
                 if failed || final { self.release() }
             }
         }
+        guard rolling, draft.phase == .recording else { return }
+        rotation = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for:.seconds(38))
+                for _ in 0..<12 {
+                    let tick = self?.waveform.speechTick
+                    try await Task.sleep(for:.milliseconds(500))
+                    if self?.waveform.speechTick == tick { break }
+                }
+                guard let self, self.generation == token, self.draft.phase == .recording else { return }
+                self.stageNext()
+                try await Task.sleep(for:.seconds(2))
+                if self.generation == token { self.advance() }
+            } catch {}
+        }
+    }
+
+    private func stageNext() {
+        guard let request, nextRequest == nil else { return }
+        let next = SFSpeechAudioBufferRecognitionRequest()
+        next.requiresOnDeviceRecognition = request.requiresOnDeviceRecognition
+        next.shouldReportPartialResults = true
+        nextRequest = next
+        feed.swap(next)
+    }
+
+    private func advance() {
+        guard let recognizer else { return }
+        stageNext()
+        guard let next = nextRequest else { return }
+        nextRequest = nil
+        transcript.commit()
+        generation = UUID()
+        rotation?.cancel()
+        job?.cancel()
+        recognize(next,using:recognizer)
     }
 
     // Finishing capture must leave recognition alive to deliver the final transcript.
@@ -293,7 +444,7 @@ final class SpeechInput {
         engine?.stop()
         engine?.inputNode.removeTap(onBus:0)
         engine = nil
-        request?.endAudio()
+        feed.swap(nil)
         request = nil
         if active {
             try? AVAudioSession.sharedInstance().setActive(false,options:.notifyOthersOnDeactivation)
@@ -303,8 +454,13 @@ final class SpeechInput {
     }
 
     private func release() {
+        generation = UUID()
+        rotation?.cancel()
+        rotation = nil
+        nextRequest = nil
         endAudio()
         recording = nil
+        transcript = DictationTranscript()
         job?.cancel(); job = nil
     }
 
@@ -326,11 +482,53 @@ final class SpeechInput {
 struct VoiceStatus: View {
     let voice: SpeechInput
     let scope, original: String
+    let store: AppStore
+    let room: String
+    @State private var source = ""
+    @State private var spoken = ""
+    @State private var replacement = ""
+    @State private var status = ""
+    @State private var confirming = false
+    @State private var requested: UUID?
+    @AppStorage("speech.correctDictation.account") private var autoAccount = ""
+    private var automatic: Bool {
+        !autoAccount.isEmpty && store.session?.id.uuidString == autoAccount
+    }
     let apply: (String, SpeechDraft.SendRequest?) -> Void
     @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         VStack(alignment:.leading,spacing:2) {
+            if !source.isEmpty, !voice.draft.busy, original == source || (original == replacement && !replacement.isEmpty) {
+                HStack {
+                    if requested != nil {
+                        ProgressView().controlSize(.small)
+                        Text("正在纠偏…")
+                        Spacer()
+                        Button("取消") { requested = nil }
+                    } else {
+                        if !status.isEmpty { Text(status).lineLimit(1) }
+                        if !replacement.isEmpty {
+                            Button("恢复原文") { apply(source,nil); replacement = ""; status = "" }
+                        } else {
+                            Button("智能纠偏") {
+                                if automatic { requested = UUID() } else { confirming = true }
+                            }
+                        }
+                        Spacer()
+                        if automatic { Button("关闭自动纠偏") { autoAccount = "" } }
+                        Button { clearCorrection() } label: { Image(systemName:"xmark").frame(width:32,height:32) }
+                            .accessibilityLabel("关闭纠偏提示")
+                    }
+                }.buttonStyle(.plain).foregroundStyle(Color.accentColor).padding(.horizontal,10)
+                .confirmationDialog("智能纠偏",isPresented:$confirming,titleVisibility:.visible) {
+                    Button("仅本次") { requested = UUID() }
+                    Button("以后自动纠偏") { autoAccount = store.session?.id.uuidString ?? ""; requested = UUID() }
+                    Button("取消",role:.cancel) {}
+                } message: {
+                    Text("将本次口述文字、任务或会话标题及你最近两条文字消息交给当前工作区的语音模型校对。不上传录音，不自动发送。")
+                }
+            }
             if !voice.presented && voice.draft.scope == scope, let failure = voice.draft.failure {
                 if size.isAccessibilitySize {
                     Text(failure).font(.meta).foregroundStyle(Color.waiting).fixedSize(horizontal:false,vertical:true)
@@ -352,7 +550,33 @@ struct VoiceStatus: View {
             }
         }
         .frame(maxWidth:.infinity,alignment:.leading).font(.copy)
+        .onDisappear { clearCorrection() }
+        .onChange(of:original) { _, text in
+            if (text != source && text != replacement) || text.isEmpty { clearCorrection() }
+        }
+        .task(id:requested) {
+            guard let id = requested else { return }
+            defer { if requested == id { requested = nil } }
+            guard let session = store.session,
+                  let entry = store.drafts[scope], entry.text == source,
+                  let conversation = store.matrix.rooms[room], !conversation.encrypted else { return }
+            let context = conversation.chineseSpeechContext(user:session.userID,
+                task:store.tasks.first { $0.roomID == room }?.title)
+            do {
+                let result = try await store.api.correctDictation(spoken,context:context,session:session)
+                guard !Task.isCancelled, id == requested, session.id == store.session?.id,
+                      store.drafts[scope]?.transaction == entry.transaction, !voice.draft.busy,
+                      source.hasSuffix(spoken) else { return }
+                guard result != spoken else { status = "未发现需修改的词"; return }
+                replacement = String(source.dropLast(spoken.count)) + result
+                status = "已纠偏"
+                apply(replacement,nil)
+            } catch {
+                if !Task.isCancelled && id == requested { status = "纠偏失败，保留原文" }
+            }
+        }
         .onChange(of:voice.draft.phase) { _, phase in
+            if phase == .recording { clearCorrection() }
             if phase == .editing && voice.draft.failure == nil { append(usePartial:false) }
         }
         .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.interruptionNotification)) { note in
@@ -369,7 +593,7 @@ struct VoiceStatus: View {
             guard voice.draft.scope == scope else { return }
             do {
                 switch voice.draft.phase {
-                case .recording: try await Task.sleep(for:.seconds(60)); voice.stop()
+                case .recording: try await Task.sleep(for:.seconds(600)); voice.stop()
                 case .transcribing: try await Task.sleep(for:.seconds(15)); voice.timeout()
                 default: break
                 }
@@ -377,15 +601,28 @@ struct VoiceStatus: View {
         }
     }
 
+    private func clearCorrection() {
+        requested = nil
+        source = ""
+        spoken = ""
+        replacement = ""
+        status = ""
+    }
+
     private func append(usePartial: Bool) {
         let content = VoiceDraftCommand.content(voice.draft.text)
         let send = content == nil ? voice.draft.pendingSend : nil
+        let words = content ?? voice.draft.accepted ?? ""
+        let chinese = voice.draft.language.locale.language.languageCode == .chinese
         guard let text = voice.draft.takeTranscript(for:scope,addingTo:original,usePartial:usePartial) else { return }
-        if let content {
-            if !content.isEmpty { apply(original + (original.isEmpty ? "" : " ") + content,nil) }
-            return
+        guard !words.isEmpty else { return }
+        let full = content == nil ? text : original + (original.isEmpty ? "" : " ") + words
+        apply(full,send)
+        if send == nil, chinese, store.matrix.rooms[room]?.encrypted == false {
+            source = full
+            spoken = words
+            if automatic { requested = UUID() }
         }
-        apply(text,send)
     }
 }
 
@@ -423,7 +660,7 @@ struct VoiceButton: View {
         voice.prepare(language,scope:scope)
         if voice.authorized && voice.local {
             let prompt = voice.draft.id
-            Task { await voice.start(localOnly:true,prompt:prompt) }
+            Task { await voice.start(localOnly:true,prompt:prompt,dictating:true) }
         } else { voice.presented = true }
     }
 
@@ -477,9 +714,9 @@ struct VoiceButton: View {
                         let local = voice.local
                         let prompt = voice.draft.id
                         Text(local ? "在设备上转写。首次录音需允许麦克风和语音识别。" : "当前语言无法在本机转写，系统识别可能会将音频发送至 Apple。")
-                        Text("最长录音 60 秒，转写后可编辑。").font(.meta).foregroundStyle(Color.muted)
+                        Text("最长录音 10 分钟，转写后可编辑。").font(.meta).foregroundStyle(Color.muted)
                         Button(local ? "开始录音" : "使用系统识别录音") {
-                            Task { await voice.start(localOnly:local,prompt:prompt) }
+                            Task { await voice.start(localOnly:local,prompt:prompt,dictating:true) }
                         }.buttonStyle(ActionStyle())
                     }
                 case .requesting:
