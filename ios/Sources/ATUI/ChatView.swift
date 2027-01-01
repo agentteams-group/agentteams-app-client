@@ -30,6 +30,7 @@ struct ChatView: View {
     @State private var visibleReply: String?
     @Environment(SpeechInput.self) private var voice
     @State private var previewDraft: UUID?
+    @State private var correction = VoiceCorrection()
     private var voiceBusy: Bool { voice.draft.scope == key && voice.draft.busy }
     private var recordingBar: Bool { voice.draft.scope == key && voice.draft.showsRecordingBar }
     private var canSendVoice: Bool { voice.draft.phase == .recording && voice.draft.scope == key }
@@ -1250,7 +1251,7 @@ struct ChatView: View {
                 }
             }
             #if os(iOS)
-            VoiceStatus(voice:voice,scope:key,original:draft.text,store:store,room:destination.id) { text, request in
+            VoiceStatus(voice:voice,scope:key,original:draft.text,store:store,room:destination.id,correction:$correction) { text, request in
                 let unchanged = request?.transaction == store.drafts[key]?.transaction
                 draft.text = text
                 if #available(iOS 18, *) { selection = text.endIndex..<text.endIndex }
@@ -1260,7 +1261,7 @@ struct ChatView: View {
                 Task {
                     guard phase == .active, visible, store.path.last == .room(destination),
                           draft.transaction == transaction else { return }
-                    await send(request.route)
+                    await send(request.route,queue:request.queue)
                 }
             }.id(key)
             #endif
@@ -1476,6 +1477,9 @@ struct ChatView: View {
 
     private func send(_ target: SendRoute, queue: Execution? = nil) async {
         guard let sessionID = store.session?.id, !draft.busy, !voiceBusy, !sending, !changedTarget, target == route else { return }
+        #if os(iOS)
+        if correction.enqueue(scope:key,transaction:draft.transaction,route:target,queue:queue) { return }
+        #endif
         let outgoing = draft
         let originalKey = key
         var text = outgoing.text.trimmingCharacters(in: .whitespacesAndNewlines)

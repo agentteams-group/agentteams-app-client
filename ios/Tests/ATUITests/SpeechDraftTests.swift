@@ -4,6 +4,41 @@ import Testing
 @testable import ATUI
 
 struct SpeechDraftTests {
+    @Test func correctionDeadlineUsesOnlySpokenCharacters() {
+        for (length,seconds) in [(1,1),(49,1),(50,1),(51,2),(100,2),(101,3),(500,10)] {
+            let transcript = " " + String(repeating:"字",count:length) + " "
+            #expect(VoiceCorrection.waitLimit(for:transcript) == .seconds(seconds))
+        }
+    }
+
+    @Test func correctionTimeoutAndResponseShareOneSend() throws {
+        for direct in [true,false] {
+            var pending = VoiceCorrection()
+            pending.begin(scope:"A",transaction:"final",direct:direct ? .init(route:.message,transaction:"before") : nil)
+            let id = try #require(pending.id)
+            #expect((pending.send != nil) == direct)
+            for _ in 0..<3 {
+                #expect(pending.enqueue(scope:"A",transaction:"final",route:.message,queue:nil) == true)
+            }
+            #expect(pending.send?.transaction == "final")
+            #expect(pending.consume(id,scope:"A",transaction:"final") == true)
+            #expect(pending.send == nil)
+            #expect(pending.consume(id,scope:"A",transaction:"final") == false)
+        }
+    }
+
+    @Test func correctionCannotSendAfterEditRoomChangeOrNewRecording() throws {
+        var pending = VoiceCorrection()
+        pending.begin(scope:"A",transaction:"1",direct:.init(route:.message,transaction:nil))
+        let old = try #require(pending.id)
+        #expect(pending.consume(old,scope:"B",transaction:"1") == false)
+        #expect(pending.consume(old,scope:"A",transaction:"2") == false)
+        pending.begin(scope:"A",transaction:"2",direct:nil)
+        #expect(pending.consume(old,scope:"A",transaction:"2") == false)
+        #expect(pending.send == nil)
+        #expect(pending.enqueue(scope:"B",transaction:"2",route:.message,queue:nil) == false)
+    }
+
     @Test func sendWhileRecordingWaitsForFinalAndOnlyAppliesOnce() {
         var speech = SpeechDraft(scope:"room",phase:.recording)
         let id = speech.id

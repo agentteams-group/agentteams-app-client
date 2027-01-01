@@ -68,6 +68,7 @@ struct SpeechDraft {
     struct SendRequest {
         let route: SendRoute
         let transaction: String?
+        var queue: Execution? = nil
     }
     var pendingSend: SendRequest?
     let id = UUID()
@@ -121,6 +122,37 @@ struct SpeechDraft {
         pendingSend = nil
         failure = reason
         phase = text.isEmpty ? .ready : .editing
+    }
+}
+
+// The timeout and the network response race for one draft. Only the winner
+// may consume its send intent, including when correction returns no changes.
+struct VoiceCorrection {
+    static func waitLimit(for transcript:String) -> Duration {
+        let count = transcript.trimmingCharacters(in:.whitespacesAndNewlines).count
+        return .seconds(max(1,(count + 49) / 50))
+    }
+
+    private(set) var id: UUID?
+    private(set) var scope = ""
+    private(set) var transaction = ""
+    private(set) var send: SpeechDraft.SendRequest?
+
+    mutating func begin(scope:String, transaction:String, direct:SpeechDraft.SendRequest?) {
+        self = VoiceCorrection(id:UUID(),scope:scope,transaction:transaction)
+        if let direct { _ = enqueue(scope:scope,transaction:transaction,route:direct.route,queue:direct.queue) }
+    }
+
+    mutating func enqueue(scope:String, transaction:String, route:SendRoute, queue:Execution?) -> Bool {
+        guard id != nil, self.scope == scope, self.transaction == transaction else { return false }
+        if send == nil { send = .init(route:route,transaction:transaction,queue:queue) }
+        return true
+    }
+
+    mutating func consume(_ token:UUID, scope:String, transaction:String) -> Bool {
+        guard id == token, self.scope == scope, self.transaction == transaction else { return false }
+        self = VoiceCorrection()
+        return true
     }
 }
 
@@ -504,7 +536,8 @@ struct VoiceStatus: View {
     @State private var spoken = ""
     @State private var replacement = ""
     @State private var status = ""
-    @State private var requested: UUID?
+    @Binding var correction: VoiceCorrection
+    private var requested: UUID? { correction.scope == scope ? correction.id : nil }
     private var automatic: Bool {
         guard let session = store.session else { return false }
         return UserDefaults.standard.object(forKey:DictationPreference.key(session)) as? Bool ?? true
@@ -518,7 +551,7 @@ struct VoiceStatus: View {
                 HStack {
                     if requested != nil {
                         ProgressView().controlSize(.small)
-                        Text("正在纠偏…")
+                        Text(correction.send == nil ? "正在纠偏…" : "纠偏后发送…")
                         Spacer()
                         Button("取消") { clearCorrection() }
                     } else {
@@ -562,26 +595,18 @@ struct VoiceStatus: View {
             if (text != source && text != replacement) || text.isEmpty { clearCorrection() }
         }
         .task(id:requested) {
-            guard let id = requested else { return }
-            defer { if requested == id { requested = nil } }
-            guard automatic, let session = store.session, !store.sending(in:room),
+            guard let id = requested, let session = store.session else { return }
+            do { try await Task.sleep(for:VoiceCorrection.waitLimit(for:spoken)) } catch { return }
+            complete(id,session:session,result:nil)
+        }
+        .task(id:requested) {
+            guard let id = requested, automatic, let session = store.session, !store.sending(in:room),
                   let entry = store.drafts[scope], entry.text == source,
                   let conversation = store.matrix.rooms[room], !conversation.encrypted else { return }
             let context = conversation.chineseSpeechContext(user:session.userID,
                 task:store.tasks.first { $0.roomID == room }?.title)
-            do {
-                let result = try await store.api.correctDictation(spoken,context:context,session:session)
-                guard !Task.isCancelled, id == requested, session.id == store.session?.id,
-                      store.drafts[scope]?.transaction == entry.transaction, !voice.draft.busy,
-                      automatic, !store.sending(in:room), store.matrix.rooms[room]?.encrypted == false,
-                      source.hasSuffix(spoken) else { return }
-                guard result != spoken else { clearCorrection(); return }
-                replacement = String(source.dropLast(spoken.count)) + result
-                status = "已纠偏"
-                apply(replacement,nil)
-            } catch {
-                if !Task.isCancelled && id == requested { status = "纠偏失败，保留原文" }
-            }
+            let result = try? await store.api.correctDictation(spoken,context:context,session:session)
+            complete(id,session:session,result:result)
         }
         .onChange(of:voice.draft.phase) { _, phase in
             if phase == .recording { clearCorrection() }
@@ -609,8 +634,29 @@ struct VoiceStatus: View {
         }
     }
 
+    private func complete(_ id:UUID, session:AccountSession, result:String?) {
+        guard !Task.isCancelled, requested == id else { return }
+        let send = correction.send
+        guard session.id == store.session?.id, !voice.draft.busy, automatic,
+              !store.sending(in:room), store.matrix.rooms[room]?.encrypted == false,
+              let entry = store.drafts[scope], entry.text == source, source.hasSuffix(spoken),
+              correction.consume(id,scope:scope,transaction:entry.transaction) else {
+            clearCorrection()
+            return
+        }
+        guard let result, !result.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty, result != spoken else {
+            if let send { apply(source,send) }
+            if result == nil && send == nil { status = "纠偏未完成，保留原文" }
+            else { clearCorrection() }
+            return
+        }
+        replacement = String(source.dropLast(spoken.count)) + result
+        status = "已纠偏"
+        apply(replacement,send)
+    }
+
     private func clearCorrection() {
-        requested = nil
+        if correction.scope == scope { correction = VoiceCorrection() }
         source = ""
         spoken = ""
         replacement = ""
@@ -625,12 +671,16 @@ struct VoiceStatus: View {
         guard let text = voice.draft.takeTranscript(for:scope,addingTo:original,usePartial:usePartial) else { return }
         guard !words.isEmpty else { return }
         let full = content == nil ? text : original + (original.isEmpty ? "" : " ") + words
-        apply(full,send)
-        if send == nil, chinese, automatic, store.matrix.rooms[room]?.encrypted == false {
-            source = full
-            spoken = words
-            requested = UUID()
+        guard chinese, automatic, store.matrix.rooms[room]?.encrypted == false else {
+            apply(full,send)
+            return
         }
+        let direct = send?.transaction == store.drafts[scope]?.transaction ? send : nil
+        apply(full,nil)
+        guard let entry = store.drafts[scope], entry.text == full else { return }
+        source = full
+        spoken = words
+        correction.begin(scope:scope,transaction:entry.transaction,direct:direct)
     }
 }
 
