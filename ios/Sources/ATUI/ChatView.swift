@@ -757,6 +757,9 @@ struct ChatView: View {
                                    searchSummary:match,elapsed:turnDurations[row.id],control:row.id == actionRow ? selected : nil,
                                    managerInput:manager,secureMarker:markers[message.id],peer:peer,groupReadStatus:showGroupReads,
                                    groupChat:groupChat, historicalAnswer:fold)
+                                #if os(iOS)
+                                .modifier(ReadingLatestMessage(revision: index == messages.count - 1 ? max(message.timestamp, message.updatedAt) : nil))
+                                #endif
                                 .padding(.top,replyInset(messages,at:index,assistant:assistant != nil))
                                 .background {
                                     if index < 3 || draft.reply == message.id || message.content["url"]?.string?.hasPrefix("mxc://") == true {

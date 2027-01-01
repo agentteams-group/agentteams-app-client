@@ -33,6 +33,31 @@ struct ToolPresentationTests {
             "blocks":.array([.object(["type":.string("tool_call")])])])]).canFoldHistory(includeProgress:true))
     }
 
+    @Test func latestMessageStaysOpenWhileReadingEvenWhenAnotherArrives() {
+        var state = MessageReading()
+        #expect(!state.expanded(revision:nil, now:1_000))
+        #expect(state.expanded(revision:1_000, now:60_999))
+        #expect(!state.expanded(revision:1_000, now:61_000))
+        state.update(visible:true, revision:1_000, now:60_999)
+        #expect(state.expanded(revision:1_000, now:120_000))
+        state.update(visible:true, revision:nil, now:121_000)
+        #expect(state.expanded(revision:nil, now:122_000))
+        state.update(visible:false, revision:nil, now:123_000)
+        #expect(!state.expanded(revision:nil, now:124_000))
+    }
+
+    @Test func latestMessageUsesFinalEditAndRechecksAgeOnReturn() {
+        var state = MessageReading()
+        state.update(visible:true, revision:1_000, now:90_000)
+        #expect(!state.reading)
+        state.update(visible:true, revision:90_000, now:90_001)
+        #expect(state.reading)
+        state.update(visible:false, revision:90_000, now:91_000)
+        #expect(state.expanded(revision:90_000, now:92_000))
+        state.update(visible:true, revision:90_000, now:151_000)
+        #expect(!state.expanded(revision:90_000, now:151_000))
+    }
+
     @Test func assistantReadReceiptDoesNotInterruptFirstViewing() {
         var reply = ChatMessage(id:"a",sender:"@agent:s",timestamp:12,body:"report",content:[:])
         #expect(!reply.wasReadForPreview(onEntry:nil,through:12,followedByPrompt:false))
