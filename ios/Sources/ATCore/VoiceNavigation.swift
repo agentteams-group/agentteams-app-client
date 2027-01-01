@@ -464,7 +464,7 @@ package enum SpeechChunks {
 
 // Model suggestions are advisory. Accept only known terminology, never
 // free-form homophone edits, omissions or changes to surrounding prose.
-enum DictationTerms {
+package enum DictationTerms {
     static let aliases = [
         ("价格师","架构师"), ("里德","Leader"), ("利德","Leader"),
         ("皮啊","PR"), ("皮尔","PR"), ("皮阿","PR"), ("MCB","MCP"),
@@ -472,6 +472,22 @@ enum DictationTerms {
         ("多克","Docker"), ("杰米奈","Gemini"), ("杰特姆斯","AgentTeams"),
         ("诶金特提姆斯","AgentTeams")
     ]
+
+    package static func needsCorrection(_ text:String) -> Bool {
+        aliases.contains { text.contains($0.0) }
+    }
+
+    // Don't strand part of an alias when the next recognition update
+    // completes a term across a polling boundary.
+    package static func readyPrefix(_ text:String) -> String {
+        var held = 0
+        for (raw,_) in aliases {
+            for n in 1..<raw.count where n > held && text.hasSuffix(raw.prefix(n)) {
+                held = n
+            }
+        }
+        return String(text.dropLast(held))
+    }
 
     static func accepts(_ candidate:String, for original:String) -> Bool {
         var input = original[...]
@@ -497,7 +513,7 @@ extension APIClient {
         for (index,part) in parts.enumerated() {
             try Task.checkCancellation()
             let phrase = part.trimmingCharacters(in:.whitespacesAndNewlines)
-            guard !phrase.isEmpty, let range = part.range(of:phrase) else { output += part; continue }
+            guard DictationTerms.needsCorrection(phrase), let range = part.range(of:phrase) else { output += part; continue }
             var body: [String:JSONValue] = ["text":.string(phrase),"page":.string("chat"),"mode":.string("dictation")]
             body["context"] = context
             let result = try await request(VoiceIntent.self,server:session.controller,

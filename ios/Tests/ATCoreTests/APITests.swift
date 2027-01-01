@@ -14,9 +14,26 @@ struct APITests {
         }
     }
 
+    @Test func plainSpeechDoesNotWaitForNetwork() async throws {
+        let api = client { _ in
+            Issue.record("Unexpected correction request")
+            throw URLError(.timedOut)
+        }
+        let text = String(repeating:"前面的文字不要覆盖。",count:80)
+        let result = try await api.correctDictation(text,context:nil,session:session()) { _ in }
+        #expect(result == text)
+    }
+
+    @Test func partialAliasStaysInNextWindow() {
+        #expect(DictationTerms.readyPrefix("看杰特哈") == "看")
+        #expect(DictationTerms.readyPrefix("看杰特哈布") == "看杰特哈布")
+        #expect(DictationTerms.readyPrefix("查看MC") == "查看")
+        #expect(DictationTerms.readyPrefix("查看MCB") == "查看MCB")
+    }
+
     @MainActor @Test func dictationKeepsCorrectedPrefixWhenLastRequestFails() async throws {
         let first = "杰特哈布" + String(repeating:"测",count:235) + "。"
-        let suffix = " 还有最后一段，保留原文。"
+        let suffix = " 还有最后一段皮阿，保留原文。"
         let api = client { request in
             let body = try #require(JSONSerialization.jsonObject(with:request.bodyData) as? [String:Any])
             guard body["text"] as? String == first else { throw URLError(.timedOut) }

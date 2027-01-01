@@ -26,16 +26,33 @@ struct SpeechDraftTests {
         #expect(unchanged == nil)
     }
 
-    @Test func liveDictationDefersUnstableWordsAndRejectsStaleResults() throws {
+    @Test func liveDictationHoldsOnlyUnfinishedTermsAndRejectsStaleResults() throws {
         var live = LiveDictation()
-        let text = "先帮我查一下现在这个任务的状态有没有变化"
-        let candidate = live.next(text)
+        let candidate = live.next("先帮我查一下这个皮")
         let raw = try #require(candidate)
-        #expect(raw == String(text.dropLast(5)))
-        live.accept(raw:raw,fixed:"过期",current:"改口" + text)
-        #expect(live.split(text).prefix.isEmpty)
-        let short = live.next("还没说完")
-        #expect(short == nil)
+        #expect(raw == "先帮我查一下这个")
+        live.accept(raw:raw,fixed:"过期",current:"改口" + raw)
+        #expect(live.split(raw).prefix.isEmpty)
+        live.accept(raw:raw,fixed:raw,current:raw + "皮阿")
+        let next = live.next(raw + "皮阿")
+        #expect(next == "皮阿")
+        live.accept(raw:"皮阿",fixed:"PR",current:raw + "皮阿")
+        #expect(live.split(raw + "皮阿的状态").tail == "的状态")
+    }
+
+    @Test func liveComposerPreservesDraftAndShowsOnlyCurrentHypothesis() {
+        var draft = SpeechDraft(scope:"room",phase:.recording)
+        let original = "已有内容"
+        #expect(draft.preview(addingTo:original) == original)
+        draft.text = "看皮阿"
+        #expect(draft.preview(addingTo:original) == "已有内容 看皮阿")
+        draft.live.accept(raw:"看皮阿",fixed:"看PR",current:"看皮阿")
+        draft.text += "状态"
+        #expect(draft.preview(addingTo:original) == "已有内容 看PR状态")
+        draft.text = "查看任务"
+        #expect(draft.preview(addingTo:original) == "已有内容 查看任务")
+        draft = SpeechDraft()
+        #expect(draft.preview(addingTo:original) == original)
     }
 
     @Test func correctionDeadlineUsesOnlySpokenCharacters() {

@@ -1135,7 +1135,7 @@ struct ChatView: View {
     @State private var composerSlot: CGRect = .zero
 
     private var composer: some View {
-        let expanded = composerFocused || showMentions
+        let expanded = composerFocused || showMentions || recordingBar
         return VStack(spacing: 0) {
             let target = route
             let retryQueue = draft.failedQueue
@@ -1308,7 +1308,6 @@ struct ChatView: View {
                     .overlay {
                         if recordingBar {
                             RecordingControls(wave:voice.waveform,started:voice.started,local:voice.local,
-                                              transcript:voice.draft.text.isEmpty ? draft.text : voice.draft.preview,
                                               cancel:voice.reset,stop:{ voice.stop() })
                         }
                     }
@@ -1326,12 +1325,17 @@ struct ChatView: View {
                             (voiceBusy ? !canSendVoice || retryQueue != nil :
                                 draft.attachment == nil && draft.references.isEmpty && draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                 }.padding(.horizontal,6)
-                // Keep the same editor and selection while moving it above the tools.
-                messageField
-                    .disabled(!canCompose)
-                    .opacity(recordingBar ? 0 : 1)
-                    .allowsHitTesting(!recordingBar)
-                    .accessibilityHidden(recordingBar)
+                Group {
+                    #if os(iOS)
+                    if recordingBar {
+                        DictationField(text:voice.draft.preview(addingTo:draft.text))
+                    } else {
+                        messageField.disabled(!canCompose)
+                    }
+                    #else
+                    messageField.disabled(!canCompose)
+                    #endif
+                }
                     .frame(width:expanded ? nil : composerSlot.width)
                     .padding(.leading,expanded ? 15 : composerSlot.minX)
                     .padding(.trailing,expanded ? 15 : 0)
