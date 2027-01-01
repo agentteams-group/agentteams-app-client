@@ -4,6 +4,40 @@ import Testing
 @testable import ATUI
 
 struct SpeechDraftTests {
+    @Test func liveDictationKeepsRawInputAndOnlyCorrectsNewWords() throws {
+        var draft = SpeechDraft()
+        let a = "请看一下这个皮阿，"
+        let b = "让价格师确认一下。"
+        draft.text = a + "让"
+        let candidate = draft.live.next(draft.text)
+        let first = try #require(candidate)
+        #expect(first == a)
+        draft.live.accept(raw:first,fixed:"请看一下这个PR，",current:a + "让")
+        draft.text = a + b
+        let next = draft.live.next(draft.text)
+        #expect(next == b)
+        draft.live.accept(raw:b,fixed:"让架构师确认一下。",current:a + b)
+        #expect(draft.preview == "请看一下这个PR，让架构师确认一下。")
+        #expect(draft.text == a + b)
+        let revised = a + "让开发确认一下。"
+        #expect(draft.live.split(revised).tail == "让开发确认一下。")
+        #expect(draft.live.split("重说" + revised).prefix.isEmpty)
+        let unchanged = draft.live.next(draft.text)
+        #expect(unchanged == nil)
+    }
+
+    @Test func liveDictationDefersUnstableWordsAndRejectsStaleResults() throws {
+        var live = LiveDictation()
+        let text = "先帮我查一下现在这个任务的状态有没有变化"
+        let candidate = live.next(text)
+        let raw = try #require(candidate)
+        #expect(raw == String(text.dropLast(5)))
+        live.accept(raw:raw,fixed:"过期",current:"改口" + text)
+        #expect(live.split(text).prefix.isEmpty)
+        let short = live.next("还没说完")
+        #expect(short == nil)
+    }
+
     @Test func correctionDeadlineUsesOnlySpokenCharacters() {
         for (length,seconds) in [(1,1),(49,1),(50,1),(51,2),(100,2),(101,3),(500,10)] {
             let transcript = " " + String(repeating:"字",count:length) + " "

@@ -1308,7 +1308,7 @@ struct ChatView: View {
                     .overlay {
                         if recordingBar {
                             RecordingControls(wave:voice.waveform,started:voice.started,local:voice.local,
-                                              transcript:voice.draft.text.isEmpty ? draft.text : voice.draft.text,
+                                              transcript:voice.draft.text.isEmpty ? draft.text : voice.draft.preview,
                                               cancel:voice.reset,stop:{ voice.stop() })
                         }
                     }

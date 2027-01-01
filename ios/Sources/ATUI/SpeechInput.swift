@@ -63,7 +63,53 @@ struct DictationTranscript {
     }
 }
 
+// Keep recognition and correction separate. The recognizer can revise any
+// earlier word. Reuse only consecutive segments that still match verbatim.
+struct LiveDictation {
+    private var segments: [(raw:String, fixed:String)] = []
+
+    func split(_ text:String) -> (prefix:String, tail:String) {
+        var rest = text[...]
+        var prefix = ""
+        for segment in segments {
+            guard rest.hasPrefix(segment.raw) else { break }
+            prefix += segment.fixed
+            rest = rest.dropFirst(segment.raw.count)
+        }
+        return (prefix,String(rest))
+    }
+
+    mutating func next(_ text:String) -> String? {
+        var rest = text[...]
+        var count = 0
+        for segment in segments {
+            guard rest.hasPrefix(segment.raw) else { break }
+            rest = rest.dropFirst(segment.raw.count)
+            count += 1
+        }
+        segments.removeLast(segments.count - count)
+        // Prefer a phrase boundary. Without one, leave the newest words
+        // for the next hypothesis and avoid cutting Latin identifiers.
+        let punctuation = "。！？；，,.!?;\n"
+        if let end = rest.lastIndex(where:{ punctuation.contains($0) }),
+           rest[...end].count >= 6 { return String(rest[...end]) }
+        var stable = rest.dropLast(5)
+        while let last = stable.last, last.isASCII && !last.isWhitespace { stable = stable.dropLast() }
+        return stable.count >= 8 ? String(stable) : nil
+    }
+
+    mutating func accept(raw:String, fixed:String, current:String) {
+        guard !raw.isEmpty, split(current).tail.hasPrefix(raw) else { return }
+        segments.append((raw,fixed))
+    }
+}
+
 struct SpeechDraft {
+    var live = LiveDictation()
+    var preview: String {
+        let parts = live.split(text)
+        return parts.prefix + parts.tail
+    }
     enum Phase { case ready, requesting, recording, transcribing, editing }
     struct SendRequest {
         let route: SendRoute
@@ -537,6 +583,9 @@ struct VoiceStatus: View {
     @State private var replacement = ""
     @State private var status = ""
     @Binding var correction: VoiceCorrection
+    @State private var tick = 0
+    @State private var prepared = ""
+    @State private var preparedRawCount = 0
     @State private var partial: (id:UUID, text:String)?
     private var requested: UUID? { correction.scope == scope ? correction.id : nil }
     private var automatic: Bool {
@@ -595,9 +644,34 @@ struct VoiceStatus: View {
         .onChange(of:original) { _, text in
             if (text != source && text != replacement) || text.isEmpty { clearCorrection() }
         }
+        .task(id:voice.draft.phase == .recording ? voice.draft.id : nil) {
+            guard voice.draft.scope == scope, voice.draft.phase == .recording,
+                  voice.draft.language.locale.language.languageCode == .chinese else { return }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for:.seconds(5)) } catch { return }
+                tick += 1
+            }
+        }
+        .task(id:voice.draft.phase == .recording ? tick : nil) {
+            guard tick > 0, voice.draft.phase == .recording, voice.draft.scope == scope,
+                  voice.draft.language.locale.language.languageCode == .chinese,
+                  automatic, let session = store.session,
+                  let conversation = store.matrix.rooms[room], !conversation.encrypted else { return }
+            let id = voice.draft.id
+            let text = voice.draft.text
+            guard let raw = voice.draft.live.next(text) else { return }
+            let context = conversation.chineseSpeechContext(user:session.userID,
+                task:store.tasks.first { $0.roomID == room }?.title)
+            guard let fixed = try? await store.api.correctDictation(raw,context:context,session:session,progress:{ _ in }),
+                  !Task.isCancelled, automatic, session.id == store.session?.id, voice.draft.id == id,
+                  voice.draft.phase == .recording, voice.draft.scope == scope,
+                  store.matrix.rooms[room]?.encrypted == false else { return }
+            let current = voice.draft.text
+            voice.draft.live.accept(raw:raw,fixed:fixed,current:current)
+        }
         .task(id:requested) {
             guard let id = requested, let session = store.session else { return }
-            do { try await Task.sleep(for:VoiceCorrection.waitLimit(for:spoken)) } catch { return }
+            do { try await Task.sleep(for:VoiceCorrection.waitLimit(for:String(spoken.dropFirst(preparedRawCount)))) } catch { return }
             complete(id,session:session,result:nil)
         }
         .task(id:requested) {
@@ -606,7 +680,8 @@ struct VoiceStatus: View {
                   let conversation = store.matrix.rooms[room], !conversation.encrypted else { return }
             let context = conversation.chineseSpeechContext(user:session.userID,
                 task:store.tasks.first { $0.roomID == room }?.title)
-            let result = try? await store.api.correctDictation(spoken,context:context,session:session) { text in
+            let tail = String(spoken.dropFirst(preparedRawCount))
+            let result = try? await store.api.correctDictation(tail,context:context,session:session) { text in
                 guard !Task.isCancelled, requested == id else { return }
                 partial = (id,text)
             }
@@ -648,7 +723,9 @@ struct VoiceStatus: View {
             clearCorrection()
             return
         }
-        let candidate = result ?? (partial?.id == id ? partial?.text : nil)
+        let tail = result ?? (partial?.id == id ? partial?.text : nil)
+        let candidate = tail != nil || preparedRawCount > 0
+            ? prepared + (tail ?? String(spoken.dropFirst(preparedRawCount))) : nil
         partial = nil
         guard let corrected = candidate, !corrected.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty, corrected != spoken else {
             if let send { apply(source,send) }
@@ -666,6 +743,8 @@ struct VoiceStatus: View {
         if correction.scope == scope { correction = VoiceCorrection() }
         source = ""
         spoken = ""
+        prepared = ""
+        preparedRawCount = 0
         replacement = ""
         status = ""
     }
@@ -675,6 +754,7 @@ struct VoiceStatus: View {
         let send = content == nil ? voice.draft.pendingSend : nil
         let words = content ?? voice.draft.accepted ?? ""
         let chinese = voice.draft.language.locale.language.languageCode == .chinese
+        let preview = voice.draft.live.split(words)
         guard let text = voice.draft.takeTranscript(for:scope,addingTo:original,usePartial:usePartial) else { return }
         guard !words.isEmpty else { return }
         let full = content == nil ? text : original + (original.isEmpty ? "" : " ") + words
@@ -687,6 +767,8 @@ struct VoiceStatus: View {
         guard let entry = store.drafts[scope], entry.text == full else { return }
         source = full
         spoken = words
+        prepared = preview.prefix
+        preparedRawCount = words.count - preview.tail.count
         correction.begin(scope:scope,transaction:entry.transaction,direct:direct)
     }
 }
