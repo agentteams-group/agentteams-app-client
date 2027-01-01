@@ -17,6 +17,8 @@ struct HomeDigest {
     var completed = 0
     var unread: Int { reminders.reduce(0) { $0 + $1.count } }
 
+    init() {}
+
     @MainActor init(_ store: AppStore, since: Date?) {
         guard let user = store.session?.userID else { return }
         let assistants = store.assistantRooms.filter { !store.readOnly.contains($0.id) }
@@ -64,8 +66,8 @@ struct HomeView: View {
     private let rowTrailingInset: CGFloat = 44 - 15 + 4
 
     var body: some View {
-        let items = store.inboxItems
-        let digest = HomeDigest(store,since:store.previousLogin)
+        let items = store.profile == nil ? [] : store.inboxItems
+        let digest = store.profile == nil ? HomeDigest() : HomeDigest(store,since:store.previousLogin)
         TimelineView(.explicit([Date.distantPast] + items.compactMap(\.deadline).sorted())) { _ in
             let pending = items.visible(at:.now).filter { $0.kind == .decision || $0.kind == .work }
             ScrollView {
@@ -124,6 +126,13 @@ struct HomeView: View {
                                 taskRow(task,digest.dates[task.id])
                             }
                         }
+                    } else if store.homeSyncPending && pending.isEmpty && digest.unread == 0 {
+                        VStack(alignment:.leading,spacing:12) {
+                            ForEach(0..<3,id: \.self) { _ in
+                                RoundedRectangle(cornerRadius:14).fill(Color.surface)
+                                    .frame(height:76)
+                            }
+                        }.accessibilityHidden(true)
                     } else if pending.isEmpty && digest.unread == 0 {
                         card("助手",{ store.selectedTab = 0 }) {
                             if digest.recent.isEmpty {
@@ -173,6 +182,11 @@ struct HomeView: View {
             if pending == 0 {
                 if digest.unread > 0 {
                     Text("助手发来的消息还有 \(digest.unread) 条未读。").font(.subheadline)
+                } else if store.homeSyncPending {
+                    HStack(spacing:8) {
+                        ProgressView().controlSize(.small)
+                        Text("正在同步…").font(.subheadline).foregroundStyle(Color.muted)
+                    }
                 } else if digest.completed == 0 {
                     Text(store.reconnecting || !store.resourceErrors.isEmpty ? "部分信息暂不可用" : "暂时没有需要你处理的事情。").font(.subheadline)
                 }

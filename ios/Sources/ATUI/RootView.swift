@@ -139,7 +139,7 @@ public struct RootView: View {
                                         .buttonStyle(ActionStyle(primary:false)).disabled(store.loading)
                                 }.padding(20)
                             }.defaultScrollAnchor(.center).frame(maxWidth:.infinity,maxHeight:.infinity)
-                        } else if store.profile == nil || store.matrix.nextBatch == nil {
+                        } else if store.waitsForInitialConnection {
                             ProgressView("正在连接…").frame(maxWidth: .infinity, maxHeight: .infinity)
                         } else {
                             ZStack {
