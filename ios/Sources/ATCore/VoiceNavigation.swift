@@ -462,6 +462,33 @@ package enum SpeechChunks {
     }
 }
 
+// Model suggestions are advisory. Accept only known terminology, never
+// free-form homophone edits, omissions or changes to surrounding prose.
+enum DictationTerms {
+    static let aliases = [
+        ("价格师","架构师"), ("里德","Leader"), ("利德","Leader"),
+        ("皮啊","PR"), ("皮尔","PR"), ("皮阿","PR"), ("MCB","MCP"),
+        ("诺夫","nov"), ("诺维","nov"), ("杰特哈布","GitHub"), ("杰特","Git"),
+        ("多克","Docker"), ("杰米奈","Gemini"), ("杰特姆斯","AgentTeams"),
+        ("诶金特提姆斯","AgentTeams")
+    ]
+
+    static func accepts(_ candidate:String, for original:String) -> Bool {
+        var input = original[...]
+        var output = candidate[...]
+        while let first = input.first {
+            if let pair = aliases.first(where:{ input.hasPrefix($0.0) && output.hasPrefix($0.1) }) {
+                input = input.dropFirst(pair.0.count)
+                output = output.dropFirst(pair.1.count)
+            } else if first == output.first {
+                input.removeFirst()
+                output.removeFirst()
+            } else { return false }
+        }
+        return output.isEmpty
+    }
+}
+
 extension APIClient {
     package func correctDictation(_ text:String, context:JSONValue?, session:AccountSession,
                                   progress: @MainActor @Sendable (String) -> Void) async throws -> String {
@@ -476,7 +503,7 @@ extension APIClient {
             let result = try await request(VoiceIntent.self,server:session.controller,
                 path:["api","v1","navigation","resolve"],token:session.accessToken,method:"POST",body:body)
             guard result.action == "draft" else { throw URLError(.cannotParseResponse) }
-            if let fixed = result.correctedText, !fixed.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+            if let fixed = result.correctedText, DictationTerms.accepts(fixed,for:phrase) {
                 output += part.replacingCharacters(in:range,with:fixed)
                 // Keep untouched segments verbatim even when replacements change length.
                 try Task.checkCancellation()

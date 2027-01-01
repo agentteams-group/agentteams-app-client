@@ -16,60 +16,42 @@ enum SpeechLanguage: String, CaseIterable {
     }
 }
 
-// Partial hypotheses normally revise the same audio. A timestamp jump or a
-// recognizer reset starts a fresh span; never replace already committed spans.
+// Each recognition request owns a disjoint range of PCM frames. Text is
+// provisional only within that request. Never infer boundaries from words.
 struct DictationTranscript {
-    var committed = ""
-    private var prefix = ""
-    var current = ""
-    private var end: TimeInterval = 0
-    private var start: TimeInterval = 0
-    var text: String { Self.join(committed,Self.join(prefix,current)) }
-
-    static func join(_ a:String,_ b:String) -> String {
-        guard let left = a.last, let right = b.first else { return a + b }
-        return a + (left.isASCII && right.isASCII && !left.isWhitespace && !right.isPunctuation ? " " : "") + b
+    private(set) var committed = ""
+    private var current = ""
+    var text: String {
+        guard let a = committed.last, let b = current.first else { return committed + current }
+        let space = a.isASCII && b.isASCII && !a.isWhitespace && !b.isPunctuation
+        return committed + (space ? " " : "") + current
     }
-
+    mutating func update(_ raw:String) {
+        let value = raw.trimmingCharacters(in:.whitespacesAndNewlines)
+        if !value.isEmpty { current = value }
+    }
     mutating func commit() {
         committed = text
-        prefix = ""
         current = ""
-        end = 0
-        start = 0
     }
+}
 
-    mutating func update(_ raw:String, first:TimeInterval, last:TimeInterval) {
-        let value = raw.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard !value.isEmpty else { return }
-        // A single request can alternate between cumulative and suffix-only
-        // hypotheses. Keep its prefix separate from earlier audio requests.
-        let nextSpan = end > 0 && first >= end - 0.06 && last > end
-        let moved = first > start + 0.4 && last >= end && end > 0
-        if !prefix.isEmpty && value.hasPrefix(prefix) && !nextSpan {
-            prefix = ""
-        } else if !current.isEmpty && !value.hasPrefix(current) {
-            let old = current.drop(while: { $0.isWhitespace })
-            let commonStart = value.hasPrefix(old.prefix(2)) || old.hasPrefix(value)
-            let previous = old.reversed().drop(while: { $0.isPunctuation || $0.isWhitespace }).reversed()
-            let base = String(previous)
-            var overlap = 0
-            if !nextSpan && (!commonStart || moved) {
-                for n in stride(from:min(base.count,value.count),through:2,by:-1) {
-                    if base.suffix(n) == value.prefix(n) { overlap = n; break }
-                }
-            }
-            let reset = !commonStart && old.count >= 6 &&
-                (value.count * 2 < old.count || last + 0.3 < end ||
-                 (old.last?.isPunctuation == true && !value.contains(old.prefix(4))))
-            if nextSpan || moved || reset || (overlap >= 3 && overlap < base.count) {
-                let retained = overlap > 0 ? String(base.dropLast(overlap)) : current
-                prefix = Self.join(prefix,retained)
-            }
-        }
-        current = value
-        start = first
-        end = last
+struct SpeechWindow {
+    enum Action { case accumulate, start, seal, discardSilence }
+    private var elapsed = 0.0
+    private var quiet = 0.0
+    private(set) var voiced = false
+
+    mutating func ingest(rms:Float, seconds:Double) -> Action {
+        elapsed += seconds
+        let onset = !voiced && rms >= 0.004
+        voiced = voiced || onset
+        quiet = rms < 0.004 ? quiet + seconds : 0
+        if !voiced && elapsed >= 1 { return .discardSilence }
+        // Cut in a pause, before the recognizer can reset its own context.
+        // Also bound uninterrupted audio below the recognition session limit.
+        if voiced && (quiet >= 0.85 || (elapsed >= 35 && quiet >= 0.2) || elapsed >= 48) { return .seal }
+        return onset ? .start : .accumulate
     }
 }
 
@@ -282,22 +264,69 @@ struct RecordingControls: View {
 #if os(iOS)
 import Speech
 
-// The tap keeps recording during recognition handoff. Swap the destination
-// before closing a request, so each PCM buffer belongs to exactly one segment.
+// Append and close under the same lock so a buffer can never land in
+// both requests or in the gap between them. A pending request buffers
+// speech while the previous one is still delivering its final result.
 private final class SpeechFeed: @unchecked Sendable {
     private let lock = NSLock()
     private var target: SFSpeechAudioBufferRecognitionRequest?
+    private var window = SpeechWindow()
+    private var pending: [SFSpeechAudioBufferRecognitionRequest] = []
+    private var notify: (@Sendable () -> Void)?
+    private var local = false
+
+    func start(_ request:SFSpeechAudioBufferRecognitionRequest, notify:(@Sendable () -> Void)? = nil) {
+        lock.lock()
+        defer { lock.unlock() }
+        target = request
+        local = request.requiresOnDeviceRecognition
+        self.notify = notify
+    }
+
     func append(_ buffer:AVAudioPCMBuffer) {
         lock.lock()
         defer { lock.unlock() }
-        target?.append(buffer)
+        guard let target else { return }
+        target.append(buffer)
+        guard let notify else { return }
+        let seconds = Double(buffer.frameLength) / buffer.format.sampleRate
+        switch window.ingest(rms:SpeechWaveform.rms(buffer),seconds:seconds) {
+        case .start:
+            pending.append(target)
+            notify()
+        case .seal, .discardSilence:
+            target.endAudio()
+            rotate()
+        case .accumulate: break
+        }
     }
-    func swap(_ next:SFSpeechAudioBufferRecognitionRequest?) {
-        lock.lock()
-        let old = target
+
+    private func rotate() {
+        let next = SFSpeechAudioBufferRecognitionRequest()
+        next.requiresOnDeviceRecognition = local
+        next.shouldReportPartialResults = true
         target = next
-        lock.unlock()
-        old?.endAudio()
+        window = SpeechWindow()
+    }
+
+    func take() -> SFSpeechAudioBufferRecognitionRequest? {
+        lock.lock()
+        defer { lock.unlock() }
+        return pending.isEmpty ? nil : pending.removeFirst()
+    }
+
+    func didFinish(_ request:SFSpeechAudioBufferRecognitionRequest) {
+        lock.lock()
+        defer { lock.unlock() }
+        if request === target { rotate() }
+    }
+
+    func finish() {
+        lock.lock()
+        defer { lock.unlock() }
+        target?.endAudio()
+        target = nil
+        notify = nil
     }
 }
 
@@ -316,9 +345,6 @@ final class SpeechInput {
     private var rolling = false
     private var transcript = DictationTranscript()
     private var generation = UUID()
-    private var nextRequest: SFSpeechAudioBufferRecognitionRequest?
-    private var rotation: Task<Void,Never>?
-    private var consecutiveErrors = 0
     private var incomplete = false
     private var active = false
     var local: Bool { recognizer?.supportsOnDeviceRecognition == true }
@@ -365,7 +391,6 @@ final class SpeechInput {
         }
         rolling = dictating
         transcript = DictationTranscript()
-        consecutiveErrors = 0
         incomplete = false
         capture(recognizer,localOnly:localOnly)
     }
@@ -414,7 +439,7 @@ final class SpeechInput {
             recording = wav
             let feed = SpeechFeed()
             self.feed = feed
-            feed.swap(request)
+            if let request, let recognizer { begin(request,using:recognizer) }
             let wave = SpeechWaveform()
             waveform = wave
             input.installTap(onBus:0,bufferSize:1024,format:format) { buffer, _ in
@@ -426,22 +451,45 @@ final class SpeechInput {
             }
             self.engine = engine
             try engine.start()
-            if let request, let recognizer { recognize(request,using:recognizer) }
-            else { started = Date(); draft.phase = .recording }
+            if request == nil { started = Date(); draft.phase = .recording }
         } catch { draft.fail("无法开始录音，请检查麦克风。"); release() }
     }
 
-    private func recognize(_ request: SFSpeechAudioBufferRecognitionRequest, using recognizer: SFSpeechRecognizer) {
-        self.request = request
+    private func begin(_ initial:SFSpeechAudioBufferRecognitionRequest, using recognizer:SFSpeechRecognizer) {
         self.recognizer = recognizer
+        started = Date()
+        presented = false
+        draft.phase = .recording
+        if rolling {
+            let id = draft.id
+            feed.start(initial) { [weak self] in
+                Task { @MainActor in
+                    guard let self, self.draft.id == id else { return }
+                    self.drain()
+                }
+            }
+        } else {
+            feed.start(initial)
+            recognize(initial,using:recognizer)
+        }
+    }
+
+    private func drain() {
+        guard job == nil, let recognizer, draft.phase == .recording || draft.phase == .transcribing else { return }
+        if let next = feed.take() {
+            recognize(next,using:recognizer)
+        } else if draft.phase == .transcribing {
+            if incomplete { draft.fail("识别曾中断，已保留转写，请核对。") }
+            else { draft.receive(id:draft.id,text:transcript.text,final:true) }
+            release()
+        }
+    }
+
+    private func recognize(_ request:SFSpeechAudioBufferRecognitionRequest, using recognizer:SFSpeechRecognizer) {
+        self.request = request
         let id = draft.id
         let token = UUID()
         generation = token
-        if started == nil && draft.phase == .requesting {
-            started = Date()
-            presented = false
-            draft.phase = .recording
-        }
         if rolling {
             request.taskHint = .dictation
             request.contextualStrings = ["AgentTeams","Leader","Worker","MCP","QA","Docker","GitHub","PR","架构师","Controller","Harness","Matrix"]
@@ -449,76 +497,29 @@ final class SpeechInput {
         }
         job = recognizer.recognitionTask(with:request) { [weak self] result, error in
             let text = result?.bestTranscription.formattedString ?? ""
-            let segments = result?.bestTranscription.segments
-            let first = segments?.first?.timestamp ?? 0
-            let last = segments?.last.map { $0.timestamp + $0.duration } ?? 0
             let final = result?.isFinal == true
             let failed = error != nil
             Task { @MainActor in
                 guard let self, self.draft.id == id, self.generation == token,
                       self.draft.phase == .recording || self.draft.phase == .transcribing else { return }
-                var value = text
                 if self.rolling {
-                    self.transcript.update(text,first:first,last:last)
-                    value = self.transcript.text
-                    if !text.isEmpty { self.consecutiveErrors = 0 }
-                    if (final || failed) && (self.draft.phase == .recording || self.nextRequest != nil) {
-                        self.draft.receive(id:id,text:value,final:false)
-                        if failed && !final && self.nextRequest == nil {
-                            self.incomplete = true
-                            self.consecutiveErrors += 1
-                            if self.consecutiveErrors > 2 {
-                                self.draft.fail("识别中断，已保留转写。")
-                                self.release()
-                                return
-                            }
-                        }
-                        self.advance()
-                        return
-                    }
+                    self.transcript.update(text)
+                    self.draft.receive(id:id,text:self.transcript.text,final:false)
+                    guard final || failed, let active = self.request else { return }
+                    self.generation = UUID()
+                    self.feed.didFinish(active)
+                    self.request = nil
+                    self.job = nil
+                    if !final || text.isEmpty { self.incomplete = true }
+                    self.transcript.commit()
+                    self.drain()
+                    return
                 }
-                self.draft.receive(id:id,text:value,final:final)
-                if final && self.rolling && self.incomplete { self.draft.fail("识别曾中断，已保留转写，请核对。") }
+                self.draft.receive(id:id,text:text,final:final)
                 if failed && !final { self.draft.fail("转写中断，请检查识别结果或重试。") }
                 if failed || final { self.release() }
             }
         }
-        guard rolling, draft.phase == .recording else { return }
-        rotation = Task { @MainActor [weak self] in
-            do {
-                try await Task.sleep(for:.seconds(38))
-                for _ in 0..<12 {
-                    let tick = self?.waveform.speechTick
-                    try await Task.sleep(for:.milliseconds(500))
-                    if self?.waveform.speechTick == tick { break }
-                }
-                guard let self, self.generation == token, self.draft.phase == .recording else { return }
-                self.stageNext()
-                try await Task.sleep(for:.seconds(2))
-                if self.generation == token { self.advance() }
-            } catch {}
-        }
-    }
-
-    private func stageNext() {
-        guard let request, nextRequest == nil else { return }
-        let next = SFSpeechAudioBufferRecognitionRequest()
-        next.requiresOnDeviceRecognition = request.requiresOnDeviceRecognition
-        next.shouldReportPartialResults = true
-        nextRequest = next
-        feed.swap(next)
-    }
-
-    private func advance() {
-        guard let recognizer else { return }
-        stageNext()
-        guard let next = nextRequest else { return }
-        nextRequest = nil
-        transcript.commit()
-        generation = UUID()
-        rotation?.cancel()
-        job?.cancel()
-        recognize(next,using:recognizer)
     }
 
     // Finishing capture must leave recognition alive to deliver the final transcript.
@@ -526,14 +527,14 @@ final class SpeechInput {
         guard draft.phase == .recording else { return }
         draft.finish(send:send)
         endAudio()
+        if rolling { drain() }
     }
 
     private func endAudio() {
         engine?.stop()
         engine?.inputNode.removeTap(onBus:0)
         engine = nil
-        feed.swap(nil)
-        request = nil
+        feed.finish()
         if active {
             try? AVAudioSession.sharedInstance().setActive(false,options:.notifyOthersOnDeactivation)
             active = false
@@ -543,10 +544,9 @@ final class SpeechInput {
 
     private func release() {
         generation = UUID()
-        rotation?.cancel()
-        rotation = nil
-        nextRequest = nil
         endAudio()
+        request = nil
+        feed = SpeechFeed()
         recording = nil
         transcript = DictationTranscript()
         job?.cancel(); job = nil

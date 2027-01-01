@@ -4,18 +4,28 @@ import Testing
 
 @Suite(.serialized)
 struct APITests {
+    @Test func correctionRequiresVerifiedTermsAndUnchangedSurroundingText() {
+        #expect(!DictationTerms.accepts("前面的文自覆盖",for:"前面的文字覆盖"))
+        #expect(!DictationTerms.accepts("请合并PR",for:"请不要合并皮阿"))
+        #expect(!DictationTerms.accepts("只剩结尾",for:"原文只剩结尾"))
+        #expect(DictationTerms.accepts("请架构师查看PR",for:"请价格师查看皮阿"))
+        for pair in DictationTerms.aliases {
+            #expect(DictationTerms.accepts(pair.1,for:pair.0))
+        }
+    }
+
     @MainActor @Test func dictationKeepsCorrectedPrefixWhenLastRequestFails() async throws {
-        let first = "皮阿" + String(repeating:"测",count:237) + "。"
+        let first = "杰特哈布" + String(repeating:"测",count:235) + "。"
         let suffix = " 还有最后一段，保留原文。"
         let api = client { request in
             let body = try #require(JSONSerialization.jsonObject(with:request.bodyData) as? [String:Any])
             guard body["text"] as? String == first else { throw URLError(.timedOut) }
-            return (200,"{\"action\":\"draft\",\"correctedText\":\"GitHub PR" + first.dropFirst(2) + "\"}")
+            return (200,"{\"action\":\"draft\",\"correctedText\":\"GitHub" + first.dropFirst(4) + "\"}")
         }
         var snapshot = ""
         let result = try? await api.correctDictation(first + suffix,context:nil,session:session()) { snapshot = $0 }
         #expect(result == nil)
-        #expect(snapshot == "GitHub PR" + first.dropFirst(2) + suffix)
+        #expect(snapshot == "GitHub" + first.dropFirst(4) + suffix)
     }
 
     @Test func roomUsageSupportsDatesBeyondSigned32BitSeconds() throws {

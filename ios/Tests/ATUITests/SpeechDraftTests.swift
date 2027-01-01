@@ -269,26 +269,50 @@ struct SpeechDraftTests {
 }
 
 struct LongDictationTests {
-    @Test func finalSuffixWithResetClockKeepsOpening() {
+    @Test func pauseBetweenIdenticalPrefixesCannotReplaceEarlierAudio() {
         var speech = DictationTranscript()
-        speech.update("先查一下上次的记录，但是我觉得这个问题",first:0,last:0)
-        speech.update("但是我觉得这个问题呢？",first:0,last:0)
-        #expect(speech.text == "先查一下上次的记录，但是我觉得这个问题呢？")
-        speech.update("先查一下上次的记录，但是我觉得这个问题呢？",first:0,last:8)
-        #expect(speech.text == "先查一下上次的记录，但是我觉得这个问题呢？")
+        var expected = ""
+        for n in 1...7 {
+            let sentence = "第\(n)段内容。"
+            speech.update("第")
+            #expect(speech.text == expected + "第")
+            speech.update(sentence)
+            speech.commit()
+            expected += sentence
+            #expect(speech.text == expected)
+        }
+    }
+
+    @Test func onlyOneBoundaryPerPause() {
+        for gap in [2,4,6,8] {
+            var window = SpeechWindow()
+            var starts = 0, ends = 0
+            for seconds in [1, gap, 1, gap].enumerated() {
+                for _ in 0..<(seconds.element * 20) {
+                    switch window.ingest(rms:seconds.offset.isMultiple(of:2) ? 0.05 : 0,seconds:0.05) {
+                    case .start: starts += 1
+                    case .seal: ends += 1; window = SpeechWindow()
+                    case .discardSilence: window = SpeechWindow()
+                    case .accumulate: break
+                    }
+                }
+            }
+            #expect(starts == 2 && ends == 2)
+        }
     }
 
     @Test func pausedSpeechWithSimilarLengthKeepsBothPhrases() {
         var speech = DictationTranscript()
-        speech.update("前面的内容也要保留。",first:0,last:5)
-        speech.update("但是我觉得这个问题呢？",first:0,last:4)
+        speech.update("前面的内容也要保留。")
+        speech.commit()
+        speech.update("但是我觉得这个问题呢？")
         #expect(speech.text == "前面的内容也要保留。但是我觉得这个问题呢？")
     }
 
     @Test func punctuationAndShortRevisionsStayInOneSpan() {
         var speech = DictationTranscript()
-        speech.update("能帮我看一下这个",first:0,last:2)
-        speech.update("请帮我看一下这个问题。",first:0,last:3)
+        speech.update("能帮我看一下这个")
+        speech.update("请帮我看一下这个问题。")
         #expect(speech.text == "请帮我看一下这个问题。")
     }
 
@@ -297,9 +321,9 @@ struct LongDictationTests {
         var expected = ""
         for index in 1...16 {
             let sentence = "这是第\(index)段长语音。"
-            speech.update("这是",first:0,last:1)
-            speech.update(sentence,first:0,last:38)
-            speech.update("",first:0,last:0)
+            speech.update("这是")
+            speech.update(sentence)
+            speech.update("")
             expected += sentence
             #expect(speech.text == expected)
             speech.commit()
@@ -309,23 +333,26 @@ struct LongDictationTests {
         draft.interrupt()
         #expect(draft.takeTranscript(for:"chat",addingTo:"原草稿",usePartial:true) == "原草稿 " + expected)
     }
-    @Test func partialRewritesAndSlidingSuffix() {
+    @Test func partialRewritesStayInsideTheCurrentAudioWindow() {
         var speech = DictationTranscript()
-        speech.update("请调整时常",first:0,last:2)
-        speech.update("请调整时长",first:0,last:2)
-        speech.update("时长然后再继续",first:1,last:4)
+        speech.update("请调整时常")
+        speech.update("请调整时长")
+        speech.commit()
+        speech.update("然后再继续")
         #expect(speech.text == "请调整时长然后再继续")
-        speech.update("保留所有内容",first:5,last:7)
+        speech.commit()
+        speech.update("保留所有内容")
         #expect(speech.text == "请调整时长然后再继续保留所有内容")
     }
     @Test func shorterPartialDoesNotDiscardLongPrefix() {
         var speech = DictationTranscript()
-        speech.update("我们先核对第一轮的测试结果",first:0,last:12)
-        speech.update("再看看",first:0,last:1)
-        speech.update("再看看权限",first:0,last:3)
+        speech.update("我们先核对第一轮的测试结果")
+        speech.commit()
+        speech.update("再看看")
+        speech.update("再看看权限")
         #expect(speech.text == "我们先核对第一轮的测试结果再看看权限")
         speech.commit()
-        speech.update("不要合并",first:0,last:2)
+        speech.update("不要合并")
         #expect(speech.text.hasSuffix("权限不要合并"))
     }
 }
