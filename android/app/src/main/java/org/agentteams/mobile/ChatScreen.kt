@@ -319,7 +319,7 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
     val assistantPeer = assistantRoom?.let { it.target?.takeIf(String::isNotBlank)
         ?: members.keys.singleOrNull { id -> id in agents } }
     val groupReadStatus = state.matrix.usesGroupReadStatus(destination.id, assistant)
-    val historyEnd = if (assistant) messages.indexOfLast { it.sender == state.session?.userId } else messages.lastIndex
+    val historyEnd = if (assistant) messages.indexOfLast { it.sender == state.session?.userId } else messages.size
     LaunchedEffect(state.tasks, state.taskIndexComplete, assistant) {
         if (!assistant || !state.taskIndexComplete) return@LaunchedEffect
         val created = state.tasks.filter { task ->
@@ -1068,6 +1068,15 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                             val bg = if (hit != null && focusedCall == null) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f * highlightAlpha.value) else androidx.compose.ui.graphics.Color.Transparent
                             fun ChatMessage.displayTime() = previewId?.let { room?.events?.get(it)?.origin_server_ts } ?: timestamp
                             val position = messages.lastIndex - index
+                            // Keep a visible reply open across the minute boundary and new arrivals.
+                            val onScreen by remember(list, message.timelineKey) {
+                                derivedStateOf { list.layoutInfo.visibleItemsInfo.any { it.key == message.timelineKey } }
+                            }
+                            var reading by remember { mutableStateOf(false) }
+                            LaunchedEffect(onScreen, index == 0, message.revisionId) {
+                                reading = onScreen && (reading || (index == 0 && message.recentForReading(System.currentTimeMillis())))
+                            }
+                            val showFull = reading || (index == 0 && message.recentForReading(System.currentTimeMillis()))
                             val previous = messages.getOrNull(position - 1)
                             val inlineReply = messages.inlineReplyAt(position, agents)
                             val compactApproval = inlineReply != null && previous?.sender == message.sender &&
@@ -1083,7 +1092,7 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                             }) { time ->
                                 val waitingForDecision = runLabel != null && execution?.appliesTo(message) == true
                                 Column {
-                                    MessageBubble(message, messages.lastIndex - index < historyEnd && hit == null && !message.streaming && !message.stopped, time, elapsed[message.id], state, model, thumbnails, previous, inlineReply, compactApproval, waitingForDecision, runLabel.takeIf { message.id == summaryId }, focusedCall, focusedActivity, stop, ::locate, assistantPeer, groupReadStatus, managerInput, secureMarkers[message.id],
+                                    MessageBubble(message, !showFull && position < historyEnd && hit == null && !message.streaming && !message.stopped, time, elapsed[message.id], state, model, thumbnails, previous, inlineReply, compactApproval, waitingForDecision, runLabel.takeIf { message.id == summaryId }, focusedCall, focusedActivity, stop, ::locate, assistantPeer, groupReadStatus, managerInput, secureMarkers[message.id],
                                         fillReminder = if (!writable || !canReplaceDraft() || draft.isNotEmpty()) null else { value ->
                                             draft = value
                                             inputError = null

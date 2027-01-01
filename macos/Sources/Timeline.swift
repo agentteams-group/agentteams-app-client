@@ -219,7 +219,7 @@ struct Timeline: View {
             guard let data = try? JSONEncoder().encode(["name":team.text("name"),"teamName":team.text("teamName")]) else { return nil }
             return try? JSONDecoder().decode(ATCore.Team.self,from:data)
         }
-        let historyEnd = row.assistant ? visible.lastIndex { $0.message.sender == store.user } : visible.indices.last
+        let historyEnd = row.assistant ? visible.lastIndex { $0.message.sender == store.user } : visible.count
         let receipt = feed.receipt
         let pendingReply = room.awaitingAssistantReply(in:visible.map(\.message),user:store.user,agents:store.agentIDs)
         return VStack(spacing:0) {
@@ -297,6 +297,8 @@ struct Timeline: View {
                                        live:controls.first { $0.anchor == item.id }?.run,awaitingReply:pendingReply?.id == item.message.id,
                                        managerInput:manager,secureMarker:markers[item.message.id],
                                        historical:!searching && index < (historyEnd ?? 0), referenceTeams:referenceTeams)
+                                    .modifier(ReadingLatestMessage(revision: !searching && index == visible.count - 1
+                                        ? max(item.message.timestamp, item.message.updatedAt) : nil))
                                     .padding(.top,grouped ? 5 : 10)
                                     .onGeometryChange(for:CGFloat?.self) { row in
                                         guard let viewport = row.bounds(of:.scrollView),
@@ -1021,7 +1023,9 @@ private struct TimelineReply<Content: View>: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @State private var height: CGFloat = 0
-    @State private var expanded = false
+    @Environment(\.initiallyExpanded) private var initiallyExpanded
+    @State private var manualExpansion: Bool?
+    private var expanded: Bool { manualExpansion ?? initiallyExpanded }
 
     var body: some View {
         let long = historical && !voiceOver && height > 127
@@ -1040,7 +1044,7 @@ private struct TimelineReply<Content: View>: View {
                     } else { Color.black }
                 }
             if long {
-                Button(expanded ? "收起" : "展开全文") { expanded.toggle() }
+                Button(expanded ? "收起" : "展开全文") { manualExpansion = !expanded }
                     .buttonStyle(.plain).font(.caption).foregroundStyle(Color(rgb:dark ? 0xaaeaca : 0x18603e))
             }
         }.padding(.horizontal,12).padding(.vertical,9)

@@ -5,6 +5,12 @@ import org.junit.Test
 import kotlin.test.*
 
 class ConversationTest {
+    @Test fun latestReadingUsesRevisionTime() {
+        val row = ChatMessage("a","s",1L,"text",JsonObject(emptyMap()),editedAt = 70_000L)
+        assertTrue(row.recentForReading(129_999L))
+        assertFalse(row.recentForReading(130_000L))
+    }
+
     @Test fun managerDisplayPreservesMemberIDs() {
         for (id in listOf("@manager:s", "@teami:s")) {
             val room = ChatRoom("!r:s", members = mapOf(id to "Manager", "@manager:other" to "Another member"))

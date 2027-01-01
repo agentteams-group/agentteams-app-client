@@ -74,6 +74,9 @@ private val replyFallback = Regex("""^(?:> [^\r\n]*\r?\n)+\r?\n""")
 
 private val modelHealthPattern = Regex("""AgentTeams Harness model check failed \(([a-z_]+)\)\. Check the Harness model configuration and gateway connectivity\. Diagnostic status: model-health\.json\.""")
 
+fun ChatMessage.recentForReading(now: Long): Boolean =
+    now - maxOf(timestamp, editedAt ?: timestamp) < 60_000L
+
 data class ChatMessage(val id: String, val sender: String, val timestamp: Long, val body: String, val content: JsonObject,
     val sourceIds: Set<String> = emptySet(), val stopped: Boolean = false,
     val revisionId: String = id, val relation: JsonObject? = content.obj("m.relates_to"), val ended: Boolean = false,

@@ -18,7 +18,7 @@ zip="$out/packages/debug"
 flags+=(-package-name AgentTeams -I "$out" -L "$out" -lATCore -I "$zip" -I "$zip/Modules"
   ../ios/Sources/ATUI/PresentationPreview.swift ../ios/Sources/ATUI/MessageCache.swift ../ios/Sources/ATUI/MessageMentions.swift ../ios/Sources/ATUI/ManagerInputs.swift ../ios/Sources/ATUI/DeviceLoginCard.swift ../ios/Sources/ATUI/ContextMeter.swift ../ios/Sources/ATUI/ChatWebPreview.swift)
 flags+=(../ios/Sources/ATUI/AssistantReminderCard.swift ../ios/Sources/ATUI/SubagentDisclosure.swift ../ios/Sources/ATUI/JumpHighlight.swift ../ios/Sources/ATUI/AvatarEditor.swift ../ios/Sources/ATUI/AssistantMotionView.swift)
-flags+=(../ios/Sources/ATUI/ReportingTimezoneView.swift)
+flags+=(../ios/Sources/ATUI/ReportingTimezoneView.swift ../ios/Sources/ATUI/MessageReading.swift)
 if [[ -f "$zip/ZIPFoundation.o" ]]; then
   flags+=("$zip/ZIPFoundation.o")
 else
