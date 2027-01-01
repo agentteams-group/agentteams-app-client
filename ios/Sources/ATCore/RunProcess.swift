@@ -233,6 +233,7 @@ extension ChatRoom {
         var endings = [ProcessScope:RunEnd]()
         var endingIDs = [ProcessScope:Set<String>]()
         var terminalRuns = [RunKey:RunEnd]()
+        var delivered = [RunKey:Int]()
         var latestSupplement = [RunKey:String]()
         var approvals = [(Int, Approval)]()
         var questions = [(Int, QuestionRequest)]()
@@ -242,6 +243,10 @@ extension ChatRoom {
             if let run = message.runID, !run.isEmpty, agents.contains(message.sender) {
                 let scope = ProcessScope(message,run:run)
                 if let supplement = scope.supplement { latestSupplement[scope.turn] = supplement }
+                // The durable answer can precede its end event or be the only
+                // closure evidence in the cached window. Plain progress prose,
+                // tool successes and another speaker never close a turn.
+                if message.publishedRunReply { delivered[scope.turn] = rows.count }
                 if let end = message.blocks.compactMap(RunEnd.init).last {
                     endings[scope] = end
                     terminalRuns[scope.turn] = end
@@ -372,6 +377,11 @@ extension ChatRoom {
                     phases[turn] = status
                 }
                 rows[last].eventIDs.formUnion([notice.id, notice.latestID])
+            } else if data["status"] == .string("running") || data["status"] == .string("stopping"),
+                      let reply = candidates.compactMap({ $0 }).compactMap({
+                          delivered[RunKey(sender:notice.sender,run:$0,thread:notice.threadID)]
+                      }).first {
+                rows[reply].eventIDs.formUnion([notice.id,notice.latestID])
             } else if data["status"] == .string("completed"), let id = data["message_id"]?.string,
                       let index = rows.lastIndex(where: { $0.eventIDs.contains(id) }),
                       rows[index].message.sender == notice.sender, rows[index].message.threadID == notice.threadID,
@@ -572,7 +582,8 @@ extension ChatRoom {
             statusOwners.insert(turn)
             let end = endings[scope] ?? terminalRuns[turn]
             let phase = phases[turn]
-            let terminal = (phase == "failed" || phase == "stopped") ? phase : end?.status
+            let outcome = end?.status ?? (delivered[turn] == nil ? nil : "completed")
+            let terminal = (phase == "failed" || phase == "stopped") ? phase : outcome
             let presentation = RunPresentation(status:terminal ?? phase, ownsLive:visibleRuns.insert(turn).inserted)
             if result[index].process != nil {
                 presentation.apply(to:&result[index].process!)

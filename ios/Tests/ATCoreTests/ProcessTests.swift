@@ -145,6 +145,49 @@ struct ProcessTests {
         #expect(rows[1].process?.calls == 1)
     }
 
+    @Test(arguments:["matrix-reply:one","task-reply:one"])
+    func durableReplyClosesStaleActivityWithOrWithoutTools(_ transaction:String) throws {
+        let notice = event(1,[],extra:["com.agentteams.execution":.object(["status":.string("running"),"run_id":.string("$origin")])])
+        let reply = event(3,[],extra:["msgtype":.string("m.text"),"body":.string("交付"),
+                                       "org.agentteams.run_id":.string(run),"org.agentteams.reply_txn":.string(transaction)])
+        for history in [[notice,reply],[event(2,[start]),reply],[notice,event(2,[start]),reply]] {
+            var room = ChatRoom(id:"!room:s")
+            room.ingest(history)
+            let saved = try #require(room.cachedHistory())
+            var restored = ChatRoom(id:"!room:s")
+            restored.ingest([reply])
+            restored.restoreHistory(saved)
+            for snapshot in [room,restored] {
+                let rows = snapshot.conversation(agents:[agent])
+                #expect(rows.count == 1)
+                #expect(rows.last?.message.id == "$3")
+                #expect(rows.last?.process?.active != true)
+                #expect(rows.last?.process?.showsLiveSteps != true)
+                #expect(rows.last?.eventIDs == Set(history.compactMap(\.event_id)))
+            }
+        }
+    }
+
+    @Test func ordinaryProgressTextDoesNotCloseLiveTools() {
+        var room = ChatRoom(id:"!room:s")
+        room.ingest([event(1,[start]),event(2,[],extra:["org.agentteams.run_id":.string(run),
+                     "body":.string("准备检查"),"msgtype":.string("m.text")])])
+        #expect(room.conversation(agents:[agent]).first?.process?.active == true)
+    }
+
+    @Test func noticesAndToolIdsAreScopedByThread() {
+        let thread:JSONValue = .object(["rel_type":.string("m.thread"),"event_id":.string("$root")])
+        let active:JSONValue = .object(["status":.string("running"),"run_id":.string("$origin")])
+        let done:JSONValue = .object(["status":.string("completed"),"run_id":.string("$origin")])
+        var room = ChatRoom(id:"!room:s")
+        room.ingest([event(1,[],extra:["com.agentteams.execution":active]),event(2,[thinking]),
+                     event(3,[start],extra:["m.relates_to":thread]),
+                     event(4,[],extra:["com.agentteams.execution":done,"m.relates_to":thread])])
+        let rows = room.conversation(agents:[agent])
+        #expect(rows.first?.process?.active == true)
+        #expect(rows.last?.process?.status == "completed")
+    }
+
     @Test func completionJoinsOnlyItsOwnVisibleAnswerAndRetainsTheAnchor() {
         var room = ChatRoom(id:"!room:s")
         let answer = event(1,[],extra:["msgtype":.string("m.text"),"body":.string("你好"),"org.agentteams.run_id":.string(run)])
