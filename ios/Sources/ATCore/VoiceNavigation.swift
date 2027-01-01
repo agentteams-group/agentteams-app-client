@@ -463,9 +463,11 @@ package enum SpeechChunks {
 }
 
 extension APIClient {
-    package func correctDictation(_ text:String, context:JSONValue?, session:AccountSession) async throws -> String {
+    package func correctDictation(_ text:String, context:JSONValue?, session:AccountSession,
+                                  progress: @MainActor @Sendable (String) -> Void) async throws -> String {
         var output = ""
-        for part in SpeechChunks.split(text) {
+        let parts = SpeechChunks.split(text)
+        for (index,part) in parts.enumerated() {
             try Task.checkCancellation()
             let phrase = part.trimmingCharacters(in:.whitespacesAndNewlines)
             guard !phrase.isEmpty, let range = part.range(of:phrase) else { output += part; continue }
@@ -474,8 +476,11 @@ extension APIClient {
             let result = try await request(VoiceIntent.self,server:session.controller,
                 path:["api","v1","navigation","resolve"],token:session.accessToken,method:"POST",body:body)
             guard result.action == "draft" else { throw URLError(.cannotParseResponse) }
-            if let fixed = result.correctedText, !fixed.isEmpty {
+            if let fixed = result.correctedText, !fixed.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
                 output += part.replacingCharacters(in:range,with:fixed)
+                // Keep untouched segments verbatim even when replacements change length.
+                try Task.checkCancellation()
+                await progress(output + parts.dropFirst(index + 1).joined())
             } else { output += part }
         }
         return output

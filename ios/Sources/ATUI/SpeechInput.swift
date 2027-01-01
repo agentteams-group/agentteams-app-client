@@ -537,6 +537,7 @@ struct VoiceStatus: View {
     @State private var replacement = ""
     @State private var status = ""
     @Binding var correction: VoiceCorrection
+    @State private var partial: (id:UUID, text:String)?
     private var requested: UUID? { correction.scope == scope ? correction.id : nil }
     private var automatic: Bool {
         guard let session = store.session else { return false }
@@ -605,7 +606,10 @@ struct VoiceStatus: View {
                   let conversation = store.matrix.rooms[room], !conversation.encrypted else { return }
             let context = conversation.chineseSpeechContext(user:session.userID,
                 task:store.tasks.first { $0.roomID == room }?.title)
-            let result = try? await store.api.correctDictation(spoken,context:context,session:session)
+            let result = try? await store.api.correctDictation(spoken,context:context,session:session) { text in
+                guard !Task.isCancelled, requested == id else { return }
+                partial = (id,text)
+            }
             complete(id,session:session,result:result)
         }
         .onChange(of:voice.draft.phase) { _, phase in
@@ -644,18 +648,21 @@ struct VoiceStatus: View {
             clearCorrection()
             return
         }
-        guard let result, !result.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty, result != spoken else {
+        let candidate = result ?? (partial?.id == id ? partial?.text : nil)
+        partial = nil
+        guard let corrected = candidate, !corrected.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty, corrected != spoken else {
             if let send { apply(source,send) }
             if result == nil && send == nil { status = "纠偏未完成，保留原文" }
             else { clearCorrection() }
             return
         }
-        replacement = String(source.dropLast(spoken.count)) + result
-        status = "已纠偏"
+        replacement = String(source.dropLast(spoken.count)) + corrected
+        status = result == nil ? "部分已纠偏" : "已纠偏"
         apply(replacement,send)
     }
 
     private func clearCorrection() {
+        partial = nil
         if correction.scope == scope { correction = VoiceCorrection() }
         source = ""
         spoken = ""

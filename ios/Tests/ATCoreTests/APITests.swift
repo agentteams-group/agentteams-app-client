@@ -4,6 +4,20 @@ import Testing
 
 @Suite(.serialized)
 struct APITests {
+    @MainActor @Test func dictationKeepsCorrectedPrefixWhenLastRequestFails() async throws {
+        let first = "皮阿" + String(repeating:"测",count:237) + "。"
+        let suffix = " 还有最后一段，保留原文。"
+        let api = client { request in
+            let body = try #require(JSONSerialization.jsonObject(with:request.bodyData) as? [String:Any])
+            guard body["text"] as? String == first else { throw URLError(.timedOut) }
+            return (200,"{\"action\":\"draft\",\"correctedText\":\"GitHub PR" + first.dropFirst(2) + "\"}")
+        }
+        var snapshot = ""
+        let result = try? await api.correctDictation(first + suffix,context:nil,session:session()) { snapshot = $0 }
+        #expect(result == nil)
+        #expect(snapshot == "GitHub PR" + first.dropFirst(2) + suffix)
+    }
+
     @Test func roomUsageSupportsDatesBeyondSigned32BitSeconds() throws {
         let data = Data(#"{"input":1,"output":2,"cached":0,"turns":1,"updated":2147483648}"#.utf8)
         let usage = try JSONDecoder().decode(RoomTokenUsage.self, from: data)
