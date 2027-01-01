@@ -20,10 +20,11 @@ enum SpeechLanguage: String, CaseIterable {
 // recognizer reset starts a fresh span; never replace already committed spans.
 struct DictationTranscript {
     var committed = ""
+    private var prefix = ""
     var current = ""
     private var end: TimeInterval = 0
     private var start: TimeInterval = 0
-    var text: String { Self.join(committed,current) }
+    var text: String { Self.join(committed,Self.join(prefix,current)) }
 
     static func join(_ a:String,_ b:String) -> String {
         guard let left = a.last, let right = b.first else { return a + b }
@@ -32,6 +33,7 @@ struct DictationTranscript {
 
     mutating func commit() {
         committed = text
+        prefix = ""
         current = ""
         end = 0
         start = 0
@@ -40,24 +42,32 @@ struct DictationTranscript {
     mutating func update(_ raw:String, first:TimeInterval, last:TimeInterval) {
         let value = raw.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !value.isEmpty else { return }
-        // Some recognizers publish a sliding suffix after a pause. Keep the
-        // prefix and replace the overlapping words only once.
+        // A single request can alternate between cumulative and suffix-only
+        // hypotheses. Keep its prefix separate from earlier audio requests.
         let nextSpan = end > 0 && first >= end - 0.06 && last > end
         let moved = first > start + 0.4 && last >= end && end > 0
-        let reset = current.count >= 6 && value.count * 2 < current.count &&
-            !value.hasPrefix(String(current.prefix(2))) && !current.hasPrefix(value)
-        if !current.isEmpty && !value.hasPrefix(current) && (nextSpan || moved || reset) {
-            if !nextSpan {
-                for count in stride(from:min(current.count,value.count),through:2,by:-1) {
-                    if current.suffix(count) == value.prefix(count) {
-                        current.removeLast(count)
-                        break
-                    }
+        if !prefix.isEmpty && value.hasPrefix(prefix) && !nextSpan {
+            prefix = ""
+        } else if !current.isEmpty && !value.hasPrefix(current) {
+            let old = current.drop(while: { $0.isWhitespace })
+            let commonStart = value.hasPrefix(old.prefix(2)) || old.hasPrefix(value)
+            let previous = old.reversed().drop(while: { $0.isPunctuation || $0.isWhitespace }).reversed()
+            let base = String(previous)
+            var overlap = 0
+            if !nextSpan && (!commonStart || moved) {
+                for n in stride(from:min(base.count,value.count),through:2,by:-1) {
+                    if base.suffix(n) == value.prefix(n) { overlap = n; break }
                 }
             }
-            commit()
-            current = value
-        } else { current = value }
+            let reset = !commonStart && old.count >= 6 &&
+                (value.count * 2 < old.count || last + 0.3 < end ||
+                 (old.last?.isPunctuation == true && !value.contains(old.prefix(4))))
+            if nextSpan || moved || reset || (overlap >= 3 && overlap < base.count) {
+                let retained = overlap > 0 ? String(base.dropLast(overlap)) : current
+                prefix = Self.join(prefix,retained)
+            }
+        }
+        current = value
         start = first
         end = last
     }
@@ -580,8 +590,6 @@ struct VoiceStatus: View {
     let room: String
     @State private var source = ""
     @State private var spoken = ""
-    @State private var replacement = ""
-    @State private var status = ""
     @Binding var correction: VoiceCorrection
     @State private var tick = 0
     @State private var prepared = ""
@@ -597,28 +605,6 @@ struct VoiceStatus: View {
 
     var body: some View {
         VStack(alignment:.leading,spacing:2) {
-            if !source.isEmpty, !voice.draft.busy, requested != nil || !status.isEmpty {
-                HStack {
-                    if requested != nil {
-                        ProgressView().controlSize(.small)
-                        Text(correction.send == nil ? "正在纠偏…" : "纠偏后发送…")
-                        Spacer()
-                        Button("取消") { clearCorrection() }
-                    } else {
-                        Text(status).lineLimit(1)
-                        Spacer()
-                        if !replacement.isEmpty && original == replacement {
-                            Button("恢复原文") {
-                                guard store.drafts[scope]?.text == replacement, !store.sending(in:room) else { return }
-                                apply(source,nil)
-                                clearCorrection()
-                            }
-                        }
-                        Button { clearCorrection() } label: { Image(systemName:"xmark").frame(width:32,height:32) }
-                            .accessibilityLabel("关闭纠偏提示")
-                    }
-                }.buttonStyle(.plain).foregroundStyle(Color.accentColor).padding(.horizontal,10)
-            }
             if !voice.presented && voice.draft.scope == scope, let failure = voice.draft.failure {
                 if size.isAccessibilitySize {
                     Text(failure).font(.meta).foregroundStyle(Color.waiting).fixedSize(horizontal:false,vertical:true)
@@ -642,7 +628,7 @@ struct VoiceStatus: View {
         .frame(maxWidth:.infinity,alignment:.leading).font(.copy)
         .onDisappear { clearCorrection() }
         .onChange(of:original) { _, text in
-            if (text != source && text != replacement) || text.isEmpty { clearCorrection() }
+            if text != source || text.isEmpty { clearCorrection() }
         }
         .task(id:voice.draft.phase == .recording ? voice.draft.id : nil) {
             guard voice.draft.scope == scope, voice.draft.phase == .recording,
@@ -726,16 +712,12 @@ struct VoiceStatus: View {
         let tail = result ?? (partial?.id == id ? partial?.text : nil)
         let candidate = tail != nil || preparedRawCount > 0
             ? prepared + (tail ?? String(spoken.dropFirst(preparedRawCount))) : nil
-        partial = nil
+        defer { clearCorrection() }
         guard let corrected = candidate, !corrected.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty, corrected != spoken else {
             if let send { apply(source,send) }
-            if result == nil && send == nil { status = "纠偏未完成，保留原文" }
-            else { clearCorrection() }
             return
         }
-        replacement = String(source.dropLast(spoken.count)) + corrected
-        status = result == nil ? "部分已纠偏" : "已纠偏"
-        apply(replacement,send)
+        apply(String(source.dropLast(spoken.count)) + corrected,send)
     }
 
     private func clearCorrection() {
@@ -745,8 +727,6 @@ struct VoiceStatus: View {
         spoken = ""
         prepared = ""
         preparedRawCount = 0
-        replacement = ""
-        status = ""
     }
 
     private func append(usePartial: Bool) {

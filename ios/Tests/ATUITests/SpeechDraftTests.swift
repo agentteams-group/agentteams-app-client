@@ -269,6 +269,29 @@ struct SpeechDraftTests {
 }
 
 struct LongDictationTests {
+    @Test func finalSuffixWithResetClockKeepsOpening() {
+        var speech = DictationTranscript()
+        speech.update("先查一下上次的记录，但是我觉得这个问题",first:0,last:0)
+        speech.update("但是我觉得这个问题呢？",first:0,last:0)
+        #expect(speech.text == "先查一下上次的记录，但是我觉得这个问题呢？")
+        speech.update("先查一下上次的记录，但是我觉得这个问题呢？",first:0,last:8)
+        #expect(speech.text == "先查一下上次的记录，但是我觉得这个问题呢？")
+    }
+
+    @Test func pausedSpeechWithSimilarLengthKeepsBothPhrases() {
+        var speech = DictationTranscript()
+        speech.update("前面的内容也要保留。",first:0,last:5)
+        speech.update("但是我觉得这个问题呢？",first:0,last:4)
+        #expect(speech.text == "前面的内容也要保留。但是我觉得这个问题呢？")
+    }
+
+    @Test func punctuationAndShortRevisionsStayInOneSpan() {
+        var speech = DictationTranscript()
+        speech.update("能帮我看一下这个",first:0,last:2)
+        speech.update("请帮我看一下这个问题。",first:0,last:3)
+        #expect(speech.text == "请帮我看一下这个问题。")
+    }
+
     @Test func accumulatedSpeechSurvivesRecognitionRestarts() {
         var speech = DictationTranscript()
         var expected = ""
