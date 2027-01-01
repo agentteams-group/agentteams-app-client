@@ -202,6 +202,88 @@ final class AssistantNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testOpeningHistoryFillsViewportThenReusesCache() async throws {
+        try await phase("reset")
+        try await phase("sparse")
+        let address = try voiceFixtureAddress()
+        func requests() async throws -> Int {
+            let url = try XCTUnwrap(URL(string:address + "/fixture/pages"))
+            let (data,_) = try await URLSession.shared.data(from:url)
+            return try XCTUnwrap(JSONDecoder().decode([String:Int].self,from:data)["requests"])
+        }
+        var count = 0
+        for attempt in 0...1 {
+            let app = try launchVoiceNavigation([])
+            let entry = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "End Team助手")).firstMatch
+            XCTAssertTrue(entry.waitForExistence(timeout:12))
+            entry.tap()
+            let timeline = app.scrollViews["chat.timeline"]
+            XCTAssertTrue(timeline.waitForExistence(timeout:8))
+            let latest = timeline.staticTexts["Short message 100"]
+            XCTAssertTrue(latest.wait(for:\.isHittable,toEqual:true,timeout:8))
+            // The floating header can leave a hidden pull label hittable.
+            // Measure actual row coverage on the iPhone 17 fixture instead.
+            let upper = timeline.staticTexts["Short message 92"]
+            XCTAssertTrue(upper.wait(for:\.isHittable,toEqual:true,timeout:8))
+            XCTAssertLessThan(upper.frame.midY,app.frame.height * 0.30)
+            XCTAssertGreaterThan(latest.frame.midY,app.frame.height * 0.80)
+            capture("history-fill-\(attempt)")
+            let fetched = try await requests()
+            if attempt == 0 {
+                XCTAssertGreaterThan(fetched,0)
+                XCTAssertLessThan(fetched,32)
+                count = fetched
+                try await Task.sleep(for:.seconds(1.5))
+            } else {
+                XCTAssertEqual(fetched,count)
+            }
+            app.terminate()
+        }
+        try await phase("reset")
+    }
+
+    @MainActor
+    func testReadingHistoryDuringIncomingReplies() async throws {
+        try await phase("reset")
+        let app = try launchVoiceNavigation([])
+        let entry = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "End Team助手")).firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout:12))
+        entry.tap()
+        let timeline = app.scrollViews["chat.timeline"]
+        XCTAssertTrue(timeline.waitForExistence(timeout:10))
+        try await phase("reading")
+        let latest = app.buttons["新消息"]
+        let process = timeline.buttons["chat.process"].firstMatch
+        XCTAssertTrue(process.waitForExistence(timeout:12))
+        if latest.exists { latest.tap() }
+        for _ in 0..<3 { timeline.swipeDown(velocity:.slow) }
+        let labels = timeline.staticTexts.matching(NSPredicate(format:"label BEGINSWITH 'Reading position '"))
+        let middle = timeline.frame.midY
+        let marker = try XCTUnwrap(labels.allElementsBoundByIndex.filter { $0.isHittable }.min {
+            abs($0.frame.midY - middle) < abs($1.frame.midY - middle)
+        })
+        let name = marker.label
+        let before = marker.frame.minY
+        capture("reading-before")
+        try await phase("growing")
+        XCTAssertTrue(latest.waitForExistence(timeout:10))
+        let pinned = timeline.staticTexts[name]
+        XCTAssertEqual(pinned.frame.minY,before,accuracy:2)
+        try await phase("incoming")
+        XCTAssertTrue(timeline.staticTexts["Incoming reply 27"].waitForExistence(timeout:10))
+        capture("reading-incoming")
+        XCTAssertTrue(pinned.isHittable)
+        XCTAssertEqual(pinned.frame.minY,before,accuracy:2)
+        try await phase("finish")
+        let end = timeline.staticTexts["回复已完整显示"]
+        XCTAssertTrue(end.waitForExistence(timeout:10))
+        XCTAssertEqual(pinned.frame.minY,before,accuracy:2)
+        latest.tap()
+        XCTAssertTrue(end.wait(for:\.isHittable,toEqual:true,timeout:6))
+        try await phase("reset")
+    }
+
+    @MainActor
     func testCompletedAssistantFollowsTail() async throws {
         let app = try launchVoiceNavigation([])
         let entry = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "End Team助手")).firstMatch
@@ -623,6 +705,27 @@ final class AssistantNavigationTests: XCTestCase {
         XCTAssertTrue(step.label.contains("核对输入"))
         step.tap()
         XCTAssertTrue(app.staticTexts["节点详情"].waitForExistence(timeout:5))
+    }
+
+    @MainActor
+    func testTaskLoadingKeepsContentPosition() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["AT_IOS_TASK_LOADING_TEST"] == "1",
+                          "Run the voice fixture and test with AT_IOS_TASK_LOADING_TEST=1.")
+        let app = try launchVoiceNavigation([])
+        app.buttons["工作台"].tap()
+        let card = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Audit")).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        card.tap()
+        let step = app.buttons["task.currentStep"]
+        XCTAssertTrue(step.waitForExistence(timeout: 5))
+        let title = app.staticTexts["Audit"].firstMatch
+        let spinner = app.activityIndicators["正在加载"]
+        XCTAssertTrue(spinner.waitForExistence(timeout: 2))
+        let top = title.frame.minY
+        let row = step.frame.minY
+        XCTAssertTrue(spinner.waitForNonExistence(timeout: 8))
+        XCTAssertEqual(title.frame.minY, top, accuracy: 1)
+        XCTAssertEqual(step.frame.minY, row, accuracy: 1)
     }
 
     @MainActor

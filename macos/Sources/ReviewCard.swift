@@ -9,6 +9,7 @@ struct ReviewReport {
         var label: String { blocker ? "阻断" : "建议" }
         var title: String { anchor.isEmpty ? id : anchor }
     }
+    let original: ATCore.ReviewReport?
     let round: Int
     let verdict, title, summary: String
     let issues: [Issue]
@@ -16,6 +17,7 @@ struct ReviewReport {
     init?(_ block:Object) {
         guard block.text("type") == "review.report",let round = block["round"]?.bytes,round > 0,
               let verdict = ["pass":"通过","revision_needed":"需修订","blocked":"受阻"][block.text("verdict")] else { return nil }
+        original = ATCore.ReviewReport(block)
         self.round = round
         self.verdict = verdict
         title = block.text("title")
@@ -60,7 +62,7 @@ struct ReviewCard: View {
     let message: ChatMessage
     let report: ReviewReport
     @State private var chosen: Set<String> = []
-    @State private var expanded = true
+    @State private var expanded = false
 
     var body: some View {
         let editable = store.canFollowReview(message,room:room)
@@ -91,10 +93,17 @@ struct ReviewCard: View {
                 }
             }.frame(maxWidth:.infinity,alignment:.leading).padding(.top,7)
         } label: {
-            HStack {
+            if let note = report.original?.conversationNote(body:message.body) {
+                VStack(alignment:.leading,spacing:4) {
+                    Text(note)
+                    Text("第 \(report.round) 轮 · " + report.verdict + " · 查看详情").font(.caption).foregroundStyle(.secondary)
+                }
+            } else {
+                HStack {
                 Text(report.title.isEmpty ? "审查报告" : report.title).fontWeight(.medium).lineLimit(1)
                 Spacer()
                 Text("第 \(report.round) 轮 · " + report.verdict).foregroundStyle(.secondary)
+                }
             }
         }.padding(10).background(Color.canvas,in:RoundedRectangle(cornerRadius:9))
     }

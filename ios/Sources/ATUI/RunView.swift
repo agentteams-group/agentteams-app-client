@@ -109,7 +109,9 @@ struct MessageText: View {
     @ScaledMetric(relativeTo:.callout) private var groupLimit: CGFloat = 140
     @ScaledMetric(relativeTo:.callout) private var limit: CGFloat = 119
     @State private var height: CGFloat = 0
-    @State private var expanded = false
+    @Environment(\.initiallyExpanded) private var initiallyExpanded
+    @State private var manualExpansion: Bool?
+    private var expanded: Bool { manualExpansion ?? initiallyExpanded }
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
 
@@ -129,7 +131,7 @@ struct MessageText: View {
                 }
             if long {
                 Button(expanded ? "收起" : "展开全文") {
-                    withAnimation(reduced ? nil : .easeOut(duration:0.18)) { expanded.toggle() }
+                    withAnimation(reduced ? nil : .easeOut(duration:0.18)) { manualExpansion = !expanded }
                 }.buttonStyle(.plain).font(.meta).foregroundStyle(Color.paired(0x18603E,0xAAEACA))
                     .frame(minHeight:28)
             }
@@ -1154,7 +1156,9 @@ struct AgentText: View {
     var historicalAnswer = false
     @ScaledMetric(relativeTo:.callout) private var historyLimit: CGFloat = 140
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
-    @State private var expanded = false
+    @Environment(\.initiallyExpanded) private var initiallyExpanded
+    @State private var manualExpansion: Bool?
+    private var expanded: Bool { manualExpansion ?? initiallyExpanded }
     @State private var height: CGFloat = 0
     @State private var shown: String?
 
@@ -1200,7 +1204,7 @@ struct AgentText: View {
                             } else { Color.black }
                         }
                     if long {
-                        Button(expanded ? "收起" : "展开全文") { expanded.toggle() }
+                        Button(expanded ? "收起" : "展开全文") { manualExpansion = !expanded }
                             .buttonStyle(.plain).font(.meta).foregroundStyle(Color.paired(0x18603E,0xAAEACA))
                             .frame(minHeight:28)
                     }
@@ -1310,10 +1314,16 @@ private struct ReviewCard: View {
                 }
             } label: {
                 VStack(alignment:.leading,spacing:3) {
-                    Text(report.title).font(.bar)
-                    Text(report.roundLabel + " · " + report.verdict)
-                    Text("\(report.blockers) 阻断 · \(report.issues.count - report.blockers) 建议")
-                        .font(.meta).foregroundStyle(Color.muted)
+                    if let note = report.conversationNote(body:message.body) {
+                        Text(note).font(.chatBody).foregroundStyle(Color.ink)
+                        Text(report.roundLabel + " · " + report.verdict + " · 查看详情")
+                            .font(.meta).foregroundStyle(Color.muted)
+                    } else {
+                        Text(report.title).font(.bar)
+                        Text(report.roundLabel + " · " + report.verdict)
+                        Text("\(report.blockers) 阻断 · \(report.issues.count - report.blockers) 建议")
+                            .font(.meta).foregroundStyle(Color.muted)
+                    }
                 }.frame(minHeight:44)
             }
             if let summary = report.summary { Text(summary) }

@@ -312,8 +312,7 @@ public struct RootView: View {
 
     private var voiceRun: Execution? {
         guard let room = voiceRoom else { return nil }
-        return store.matrix.rooms[room.id]?.controlTarget(store.active(room.id),mention:nil,reply:nil,
-            single:room.team != nil || store.tasks.contains { $0.roomID == room.id })
+        return store.executionTarget(room,targets:[])
     }
 
     private func insertVoiceDraft(_ content: String) {
@@ -1028,6 +1027,11 @@ private struct AccountView: View {
                 if let session = store.session {
                     Section("Agent 回复时区") {
                         ReportingTimezoneView(api: store.api, session: session).id(session.id)
+                    }
+                    Section {
+                        DictationPreference(session:session).id(session.id)
+                    } footer: {
+                        Text("停止录音后，工作区语音模型会校对本次口述文字，参考会话或任务标题和你最近两条文字消息。纠偏不上传录音，不自动发送。加密会话不使用此功能。")
                     }
                     Section {
                         CloudSpeechPreference(session:session)

@@ -76,11 +76,12 @@ extension Draft {
         return ids
     }
 
-    func addressed(_ body: String, in room: ChatRoom, user: String, leader: String?) -> (text:String,ids:[String]) {
+    func addressed(_ body: String, in room: ChatRoom, user: String, leader: String?, agents: Set<String> = []) -> (text:String,ids:[String]) {
         var ids = inlineMentions.map(\.id)
         var text = body
         let explicit = mention ?? (ids.isEmpty && reply == nil ? leader : nil)
         let recipient = reply.flatMap { id in room.messages.first { $0.id == id }?.sender }
+            .flatMap { agents.contains($0) ? nil : $0 }
         for id in [explicit,recipient].compactMap({ $0 }) where id != user && !ids.contains(id) {
             guard room.members[id] != nil || id == explicit else { continue }
             text = room.mentionToken(id) + " " + text
@@ -102,7 +103,7 @@ extension ChatMessage {
 }
 
 extension Draft {
-    func address(_ body: inout String, extra: inout [String:JSONValue], room: ChatRoom, user: String, leader: String?) {
+    func address(_ body: inout String, extra: inout [String:JSONValue], room: ChatRoom, user: String, leader: String?, agents: Set<String> = []) {
         func mentions(_ ids: [String]) -> JSONValue {
             .object(["user_ids":.array(ids.map(JSONValue.string))])
         }
@@ -117,7 +118,7 @@ extension Draft {
             }
             body = "* " + body
         } else {
-            let addressed = addressed(body,in:room,user:user,leader:leader)
+            let addressed = addressed(body,in:room,user:user,leader:leader,agents:agents)
             body = addressed.text
             if !addressed.ids.isEmpty { extra["m.mentions"] = mentions(addressed.ids) }
         }

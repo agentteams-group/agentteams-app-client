@@ -48,11 +48,28 @@ TEAM_MESSAGE = WELCOME | {
 }
 
 
+def history_line(i):
+    return WELCOME | {'event_id':'$short-' + str(i), 'origin_server_ts':WELCOME['origin_server_ts'] + i,
+                      'content':{'msgtype':'m.text','body':'Short message ' + str(i)}}
+
+
 def tail_events(phase):
     now = int(time.time() * 1000)
     def event(key, content, delta=0):
         return WELCOME | {'event_id': '$' + key, 'origin_server_ts': now + delta,
                                    'content': content}
+    if phase == 11:
+        return [event('reading-' + str(i), {'msgtype':'m.text', 'body':'Reading position ' + str(i)}, i-62)
+                for i in range(61)] + tail_events(1)[-2:]
+    if phase == 13:
+        content = tail_events(1)[-1]['content']
+        content['org.agentteams.run']['blocks'].append({
+            'type':'tool_call', 'tool_name':'read_file', 'tool_call_id':'latest', 'status':'running'})
+        return [event('working-edit', {'msgtype':'m.notice','body':'Working',
+            'm.relates_to':{'rel_type':'m.replace','event_id':'$working'}, 'm.new_content':content})]
+    if phase == 12:
+        return [event('incoming-' + str(i), {'msgtype':'m.text', 'body':'Incoming reply ' + str(i)}, i-30)
+                for i in range(28)]
     if phase == 4:
         text = '本次任务分为正反两方，双方依次发言并进行交叉质询。' * 8
         return [event('speech', {'msgtype': 'm.text', 'body': text,
@@ -85,6 +102,8 @@ class Fixture(BaseHTTPRequestHandler):
     avatar = 'open-peeps-1'
     topics = {}
     tail_phase = 0
+    sparse = False
+    page_requests = 0
     large_graph = False
 
 
@@ -149,13 +168,23 @@ class Fixture(BaseHTTPRequestHandler):
         if url.path == '/fixture/largeGraph':
             Fixture.large_graph = True
             return self.reply({})
+        if url.path == '/fixture/sparse':
+            Fixture.sparse = True
+            Fixture.page_requests = 0
+            return self.reply({})
+        if url.path == '/fixture/pages':
+            return self.reply({'requests': Fixture.page_requests})
         if url.path == '/fixture/reset':
+            Fixture.sparse = False
             Fixture.large_graph = False
             Fixture.active_archived = False
         if url.path.endswith('/archive') and '/task-rooms/' in url.path:
             return self.reply({'is_task_room': True, 'archived': getattr(Fixture, 'active_archived', False), 'can_archive': True, 'can_delete': True})
         phases = {'/fixture/start': 1, '/fixture/finish': 2, '/fixture/followup': 3, '/fixture/group': 4, '/fixture/longMain': 9, '/fixture/live': 6, '/fixture/tool': 7, '/fixture/finishTopic': 8, '/fixture/topic': 5, '/fixture/reset': 0}
         phases['/fixture/workingAssistant'] = 10
+        phases['/fixture/reading'] = 11
+        phases['/fixture/incoming'] = 12
+        phases['/fixture/growing'] = 13
         if url.path in phases:
             Fixture.tail_phase = phases[url.path]
             return self.reply({})
@@ -208,9 +237,12 @@ class Fixture(BaseHTTPRequestHandler):
                     return self.reply({'next_batch': cursor, 'rooms': {'join': {
                         (TEAM_ROOM if phase == 4 else ROOM): {'timeline': {'events': events}}}}})
                 return self.reply({'next_batch': 'sync'})
+            timeline = {'events': [WELCOME]}
+            if Fixture.sparse:
+                timeline = {'events': [history_line(100)], 'prev_batch':'receipts', 'limited':True}
             return self.reply({'next_batch': 'sync', 'rooms': {'join': {
-                ROOM: {'state': {'events': STATE}, 'timeline': {'events': [WELCOME]},
-                       'unread_notifications': {'notification_count': 1}},
+                ROOM: {'state': {'events': STATE}, 'timeline': timeline,
+                       'unread_notifications': {'notification_count': 0 if Fixture.sparse else 1}},
                 PLATFORM_ROOM: {'state': {'events': PLATFORM_STATE}, 'timeline': {'events': [PLATFORM_WELCOME, PLATFORM_FILE]}},
                 TEAM_ROOM: {'state': {'events': TEAM_STATE}, 'timeline': {'events': [TEAM_MESSAGE]}},
             }}})
@@ -239,6 +271,12 @@ class Fixture(BaseHTTPRequestHandler):
             '/api/v1/tasks/release': {'task': TASK | {'id': 'release', 'team': 'end-team', 'nodes': [{'id': 'check', 'taskId': 'check', 'title': '回归测试'}], 'artifacts': FILES}},
             '/api/v1/tasks/release/files': {'files': FILES},
         }
+        if os.getenv('AT_IOS_TASK_LOADING_TEST') == '1':
+            if url.path == '/api/v1/tasks/audit/meta':
+                return self.reply({'task_kind': 'main', 'status': 'blocked'})
+            if url.path == '/api/v1/tasks/audit/files':
+                time.sleep(4)
+                return self.reply({'files': []})
         if Fixture.large_graph and url.path == '/api/v1/tasks/release':
             # Overflow both axes even at the minimum zoom so the drag tests actual scrolling.
             nodes = responses[url.path]['task']['nodes']
@@ -279,6 +317,16 @@ class Fixture(BaseHTTPRequestHandler):
             messages.append(messages[-1] | {'event_id':'$repeat-card','origin_server_ts':now+34})
             return self.reply({'chunk':messages[::-1]})
         if url.path.endswith('/messages'):
+            if Fixture.sparse and '/rooms/' + ROOM + '/' in unquote(url.path):
+                Fixture.page_requests += 1
+                cursor = parse_qs(url.query)['from'][0]
+                if cursor == 'receipts':
+                    return self.reply({'chunk':[{'type':'com.agentteams.session_receipt',
+                        'event_id':'$receipt-' + str(i), 'content':{}} for i in range(50)], 'end':'99'})
+                start = int(cursor)
+                end = max(0,start - 3)
+                return self.reply({'chunk':[history_line(i) for i in range(start,end,-1)],
+                                   'end':str(end) if end else None})
             return self.reply({'chunk': []})
         return self.reply(responses.get(url.path, {}))
 

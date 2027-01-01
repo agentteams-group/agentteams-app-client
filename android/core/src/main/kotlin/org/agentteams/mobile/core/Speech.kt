@@ -131,3 +131,16 @@ fun whisperFeatures(samples: ShortArray): FloatArray {
     for (i in values.indices) values[i] = (max(values[i], floor) + 4f) / 4f
     return values
 }
+
+
+// Device callbacks are revised snapshots. Only a final result may trigger send or navigation.
+data class DeviceDictation(val partial: String = "") {
+    fun update(text: String?) = if (text.isNullOrBlank()) this else DeviceDictation(text)
+
+    fun finish(finalText: String?, navigation: Boolean, send: Boolean): Pair<String, Boolean>? =
+        when {
+            !finalText.isNullOrBlank() -> finalText to send
+            !navigation && partial.isNotBlank() -> partial to false
+            else -> null
+        }
+}

@@ -213,18 +213,11 @@ extension ChatRoom {
         (!execution.group || (execution.steer && assistant == execution.agent))
     }
 
-    package func controlTarget(_ active: [Execution], mention: String?, reply: String?, single: Bool) -> Execution? {
+    // Execution activity is not an address. Only a known DM has an implicit peer.
+    package func controlTarget(_ active: [Execution], mention: String?, directPeer: String?) -> Execution? {
         if let mention { return active.first { $0.agent == mention } }
-        if let direct = active.first(where:{ !$0.group }) { return direct }
-        if let reply {
-            guard let source = messages.first(where:{ $0.id == reply || $0.latestID == reply }) else { return nil }
-            return active.first { run in
-                guard run.agent == source.sender, let target = run.messageRunID else { return false }
-                return target == source.runID || target == source.id || target == source.latestID
-            }
-        }
-        guard active.count == 1, single || members.count == 2 else { return nil }
-        return active.first
+        guard let directPeer, members.count == 2, members[directPeer] != nil else { return nil }
+        return active.first { $0.agent == directPeer }
     }
 
     public var lastDisplayMessage: ChatMessage? {

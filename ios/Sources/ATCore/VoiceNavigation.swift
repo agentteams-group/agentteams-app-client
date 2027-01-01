@@ -436,3 +436,96 @@ extension APIClient {
             body:body)
     }
 }
+
+// Preserve whitespace at boundaries and stay below the Controller's scalar limit.
+package enum SpeechChunks {
+    package static func split(_ text:String) -> [String] {
+        var parts = [String]()
+        var rest = text[...]
+        while rest.unicodeScalars.count > 240 {
+            var stop = rest.startIndex
+            var boundary: String.Index?
+            var count = 0
+            while stop < rest.endIndex {
+                let character = rest[stop]
+                count += character.unicodeScalars.count
+                if count > 240 { break }
+                stop = rest.index(after:stop)
+                if "。！？；，.!?;\n ".contains(character) { boundary = stop }
+            }
+            let end = boundary ?? (stop == rest.startIndex ? rest.index(after:stop) : stop)
+            parts.append(String(rest[..<end]))
+            rest = rest[end...]
+        }
+        if !rest.isEmpty { parts.append(String(rest)) }
+        return parts
+    }
+}
+
+// Model suggestions are advisory. Accept only known terminology, never
+// free-form homophone edits, omissions or changes to surrounding prose.
+package enum DictationTerms {
+    static let aliases = [
+        ("价格师","架构师"), ("里德","Leader"), ("利德","Leader"),
+        ("皮啊","PR"), ("皮尔","PR"), ("皮阿","PR"), ("MCB","MCP"),
+        ("诺夫","nov"), ("诺维","nov"), ("杰特哈布","GitHub"), ("杰特","Git"),
+        ("多克","Docker"), ("杰米奈","Gemini"), ("杰特姆斯","AgentTeams"),
+        ("诶金特提姆斯","AgentTeams")
+    ]
+
+    package static func needsCorrection(_ text:String) -> Bool {
+        aliases.contains { text.contains($0.0) }
+    }
+
+    // Don't strand part of an alias when the next recognition update
+    // completes a term across a polling boundary.
+    package static func readyPrefix(_ text:String) -> String {
+        var held = 0
+        for (raw,_) in aliases {
+            for n in 1..<raw.count where n > held && text.hasSuffix(raw.prefix(n)) {
+                held = n
+            }
+        }
+        return String(text.dropLast(held))
+    }
+
+    static func accepts(_ candidate:String, for original:String) -> Bool {
+        var input = original[...]
+        var output = candidate[...]
+        while let first = input.first {
+            if let pair = aliases.first(where:{ input.hasPrefix($0.0) && output.hasPrefix($0.1) }) {
+                input = input.dropFirst(pair.0.count)
+                output = output.dropFirst(pair.1.count)
+            } else if first == output.first {
+                input.removeFirst()
+                output.removeFirst()
+            } else { return false }
+        }
+        return output.isEmpty
+    }
+}
+
+extension APIClient {
+    package func correctDictation(_ text:String, context:JSONValue?, session:AccountSession,
+                                  progress: @MainActor @Sendable (String) -> Void) async throws -> String {
+        var output = ""
+        let parts = SpeechChunks.split(text)
+        for (index,part) in parts.enumerated() {
+            try Task.checkCancellation()
+            let phrase = part.trimmingCharacters(in:.whitespacesAndNewlines)
+            guard DictationTerms.needsCorrection(phrase), let range = part.range(of:phrase) else { output += part; continue }
+            var body: [String:JSONValue] = ["text":.string(phrase),"page":.string("chat"),"mode":.string("dictation")]
+            body["context"] = context
+            let result = try await request(VoiceIntent.self,server:session.controller,
+                path:["api","v1","navigation","resolve"],token:session.accessToken,method:"POST",body:body)
+            guard result.action == "draft" else { throw URLError(.cannotParseResponse) }
+            if let fixed = result.correctedText, DictationTerms.accepts(fixed,for:phrase) {
+                output += part.replacingCharacters(in:range,with:fixed)
+                // Keep untouched segments verbatim even when replacements change length.
+                try Task.checkCancellation()
+                await progress(output + parts.dropFirst(index + 1).joined())
+            } else { output += part }
+        }
+        return output
+    }
+}

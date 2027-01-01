@@ -148,7 +148,7 @@ import org.agentteams.mobile.core.*
                     val editable = chatRoom != null && state.writable(chatRoom.id) && !state.sending &&
                         state.assistants.any { it.matrixUserID == message.sender } && message.sender in chatRoom.members
                     key(message.id, index) {
-                        ReviewCard(data, message.id, message.revisionId, editable, review)
+                        ReviewCard(data, message.id, message.revisionId, editable, message.body, review)
                     }
                     state.tasks.filter { it.projectId == data.text("project_id") && it.roomId == state.selectedRoom?.id }
                         .forEach { task -> Action(task.title) { model.openRoomTask(task.id) } }
@@ -177,7 +177,7 @@ import org.agentteams.mobile.core.*
         showQuestion = activity.isNotEmpty() && answers.size < 2, send = send)
 }
 
-@Composable internal fun ReviewCard(data: JsonObject, event: String, revision: String, editable: Boolean, review: (String) -> Unit) {
+@Composable internal fun ReviewCard(data: JsonObject, event: String, revision: String, editable: Boolean, body: String = "", review: (String) -> Unit) {
     val issues = remember(data) { data.reviewIssues }
     val counts = remember(issues) { issues.groupingBy { it.text("id") }.eachCount() }
     val blockers = issues.count { it.text("severity") == "blocker" }
@@ -193,7 +193,9 @@ import org.agentteams.mobile.core.*
             .clickable(role = Role.Button, onClickLabel = if (expanded) "收起问题" else "展开问题") { expanded = !expanded }
             .heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(data.text("title")?.ifBlank { null } ?: "审查报告", style = MaterialTheme.typography.labelMedium)
+                val note = data.conversationNote(body)
+                if (note != null) Text(note)
+                else Text(data.text("title")?.ifBlank { null } ?: "审查报告", style = MaterialTheme.typography.labelMedium)
                 Text("第 ${data["round"]} 轮 · $verdict · $blockers 阻断 · ${issues.size - blockers} 建议",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 data.text("summary")?.takeIf { it.isNotBlank() }?.let {

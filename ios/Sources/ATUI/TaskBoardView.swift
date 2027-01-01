@@ -206,7 +206,6 @@ struct TaskDetailView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     if tab != 0 && size.isAccessibilitySize { title }
-                    if loading { ProgressView() }
                     if !loading, let entry, entry.nodeID != nil, snapshot != nil, entry.node(in:nodes) == nil {
                         ErrorBanner(text:"原执行节点已不在当前计划中。")
                     }
@@ -221,7 +220,7 @@ struct TaskDetailView: View {
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(14)
             }.background(tab == 0 ? Color.canvas : Color.surface).id(tab).refreshable { refresh += 1 }
-        }.background(Color.surface).detailBar("任务详情")
+        }.background(Color.surface).detailBar("任务详情", loading: loading)
         .overlay(alignment:.bottom) {
             if let hint {
                 Text(hint).font(.copy).multilineTextAlignment(.center).foregroundStyle(Color.ink)
@@ -317,7 +316,13 @@ struct TaskDetailView: View {
                     }
                 }
             }.font(.copy).monospacedDigit()
-            if let room = collaborationRoom { RoomTokenMeter(api:store.api,session:store.session,room:room).id(room) }
+            if let room = collaborationRoom {
+                // Keep the badge's line height while usage is fetched independently.
+                ZStack(alignment: .leading) {
+                    Text("0").font(.caption.weight(.semibold)).padding(.vertical, 4).hidden().accessibilityHidden(true)
+                    RoomTokenMeter(api:store.api,session:store.session,room:room).id(room)
+                }
+            }
             if let step = progress?.step(parent:state) {
                 Divider()
                 if let node = nodes.first(where:{ $0.id == progress?.currentNodeID }) {
@@ -332,6 +337,7 @@ struct TaskDetailView: View {
                     }.buttonStyle(.plain).accessibilityIdentifier("task.currentStep")
                 } else {
                     Label(step,systemImage:stage.boardSymbol).font(.copy).foregroundStyle(stage.boardTint)
+                        .frame(minHeight:44)
                 }
             }
         }.padding(5).panel()

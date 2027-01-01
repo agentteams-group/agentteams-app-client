@@ -4,6 +4,47 @@ import Testing
 
 @Suite(.serialized)
 struct APITests {
+    @Test func correctionRequiresVerifiedTermsAndUnchangedSurroundingText() {
+        #expect(!DictationTerms.accepts("前面的文自覆盖",for:"前面的文字覆盖"))
+        #expect(!DictationTerms.accepts("请合并PR",for:"请不要合并皮阿"))
+        #expect(!DictationTerms.accepts("只剩结尾",for:"原文只剩结尾"))
+        #expect(DictationTerms.accepts("请架构师查看PR",for:"请价格师查看皮阿"))
+        for pair in DictationTerms.aliases {
+            #expect(DictationTerms.accepts(pair.1,for:pair.0))
+        }
+    }
+
+    @Test func plainSpeechDoesNotWaitForNetwork() async throws {
+        let api = client { _ in
+            Issue.record("Unexpected correction request")
+            throw URLError(.timedOut)
+        }
+        let text = String(repeating:"前面的文字不要覆盖。",count:80)
+        let result = try await api.correctDictation(text,context:nil,session:session()) { _ in }
+        #expect(result == text)
+    }
+
+    @Test func partialAliasStaysInNextWindow() {
+        #expect(DictationTerms.readyPrefix("看杰特哈") == "看")
+        #expect(DictationTerms.readyPrefix("看杰特哈布") == "看杰特哈布")
+        #expect(DictationTerms.readyPrefix("查看MC") == "查看")
+        #expect(DictationTerms.readyPrefix("查看MCB") == "查看MCB")
+    }
+
+    @MainActor @Test func dictationKeepsCorrectedPrefixWhenLastRequestFails() async throws {
+        let first = "杰特哈布" + String(repeating:"测",count:235) + "。"
+        let suffix = " 还有最后一段皮阿，保留原文。"
+        let api = client { request in
+            let body = try #require(JSONSerialization.jsonObject(with:request.bodyData) as? [String:Any])
+            guard body["text"] as? String == first else { throw URLError(.timedOut) }
+            return (200,"{\"action\":\"draft\",\"correctedText\":\"GitHub" + first.dropFirst(4) + "\"}")
+        }
+        var snapshot = ""
+        let result = try? await api.correctDictation(first + suffix,context:nil,session:session()) { snapshot = $0 }
+        #expect(result == nil)
+        #expect(snapshot == "GitHub" + first.dropFirst(4) + suffix)
+    }
+
     @Test func roomUsageSupportsDatesBeyondSigned32BitSeconds() throws {
         let data = Data(#"{"input":1,"output":2,"cached":0,"turns":1,"updated":2147483648}"#.utf8)
         let usage = try JSONDecoder().decode(RoomTokenUsage.self, from: data)
@@ -1332,4 +1373,12 @@ private extension URLRequest {
         }
         return data
     }
+}
+
+@Test func longDictationChunkBoundariesKeepEveryCharacter() {
+    let input = String(repeating:"第一行，校对 PR #1820。\n 第二行👩🏽‍💻，请别合并！",count:90) + String(repeating:"测",count:600)
+    let pieces = SpeechChunks.split(input)
+    #expect(pieces.count > 10)
+    #expect(pieces.allSatisfy { !$0.isEmpty && $0.unicodeScalars.count <= 240 })
+    #expect(pieces.joined() == input)
 }

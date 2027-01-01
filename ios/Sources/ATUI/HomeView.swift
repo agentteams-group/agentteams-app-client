@@ -60,46 +60,55 @@ struct HomeView: View {
     let store: AppStore
     let showInbox: () -> Void
 
+    // Leave the scrolling row actions clear of the movable 44 pt voice rail.
+    private let rowTrailingInset: CGFloat = 44 - 15 + 4
+
     var body: some View {
         let items = store.inboxItems
         let digest = HomeDigest(store,since:store.previousLogin)
         TimelineView(.explicit([Date.distantPast] + items.compactMap(\.deadline).sorted())) { _ in
             let pending = items.visible(at:.now).filter { $0.kind == .decision || $0.kind == .work }
             ScrollView {
-                VStack(alignment:.leading,spacing:12) {
+                VStack(alignment:.leading,spacing:4) {
                     header(digest,pending.count)
                     if !pending.isEmpty {
-                        card("需要你关注",showInbox) {
+                        section("需要你关注",showInbox) {
                             ForEach(Array(pending.prefix(2))) { item in
-                                if item.id != pending.first?.id { Divider() }
                                 Button { store.openRoom(item.room,event:item.event) } label: {
                                     HStack {
-                                        lines(item.title,source(item))
+                                        Text(item.title).font(.subheadline).lineLimit(2)
+                                            .multilineTextAlignment(.leading)
+                                            .frame(maxWidth:.infinity,alignment:.leading)
                                         Text(item.id.hasPrefix("approval/") ? "待审批" : "待回复")
                                             .font(.copy).foregroundStyle(Color.waiting).fixedSize()
                                             .padding(.horizontal,8).padding(.vertical,4)
                                             .background(Color.waiting.opacity(0.09),in:Capsule())
-                                    }.contentShape(Rectangle())
+                                    }.frame(minHeight:44).padding(.vertical,7)
+                                        .padding(.leading,12).padding(.trailing,rowTrailingInset)
+                                        .background(Color.surface,in:RoundedRectangle(cornerRadius:14))
+                                        .contentShape(Rectangle())
                                 }
                             }
                         }
                     }
                     if digest.unread > 0 {
-                        card("助手主动消息",{ store.path.append(.voiceInbox(.reminders)) }) {
+                        section("助手主动消息",{ store.path.append(.voiceInbox(.reminders)) }) {
                             let summary = (store.previousLogin == nil ? "" : "上次登录后收到 \(digest.received) 条，") + "当前 \(digest.unread) 条未读"
-                            Text(summary).font(.copy).foregroundStyle(Color.muted)
-                            ForEach(Array(digest.reminders.prefix(2))) { row in
-                                if row.id != digest.reminders.first?.id { Divider() }
-                                Button { store.openRoom(row.id,event:row.message.id) } label: {
-                                    HStack(spacing:10) {
-                                        Avatar(store:store,roomID:row.id)
-                                        lines(row.name,row.message.listSummary)
-                                        VStack(alignment:.trailing,spacing:3) {
-                                            Text(Date(timeIntervalSince1970:row.message.timestamp/1000),style:.time).foregroundStyle(Color.muted)
-                                            Text("\(row.count)").padding(.horizontal,6).padding(.vertical,2)
-                                                .foregroundStyle(Color.surface).background(Color.ink,in:Capsule())
-                                        }.font(.meta)
-                                    }.contentShape(Rectangle())
+                            Text(summary).font(.copy).foregroundStyle(Color.muted).padding(.horizontal,3)
+                            group {
+                                ForEach(Array(digest.reminders.prefix(2))) { row in
+                                    if row.id != digest.reminders.first?.id { Divider() }
+                                    Button { store.openRoom(row.id,event:row.message.id) } label: {
+                                        HStack(spacing:10) {
+                                            Avatar(store:store,roomID:row.id)
+                                            lines(row.name,row.message.listSummary)
+                                            VStack(alignment:.trailing,spacing:3) {
+                                                Text(Date(timeIntervalSince1970:row.message.timestamp/1000),style:.time).foregroundStyle(Color.muted)
+                                                Text("\(row.count)").padding(.horizontal,6).padding(.vertical,2)
+                                                    .foregroundStyle(Color.surface).background(Color.ink,in:Capsule())
+                                            }.font(.meta)
+                                        }.contentShape(Rectangle())
+                                    }
                                 }
                             }
                         }
@@ -130,70 +139,86 @@ struct HomeView: View {
                             }
                         }
                     }
-                }.padding(.horizontal,10).padding(.bottom,16)
+                }.padding(.horizontal,15).padding(.bottom,16)
             }.background(Color.canvas).foregroundStyle(Color.ink).buttonStyle(.plain)
                 .refreshable { await store.refresh() }
         }
     }
 
-    private func source(_ item:InboxItem) -> String {
-        let room = store.matrix.rooms[item.room]
-        let name = store.assistantRooms.first { $0.id == item.room }?.name ?? room?.name ?? ""
-        guard let event = item.event, let stamp = room?.events[event]?.timestamp, stamp > 0 else { return name }
-        let date = Date(timeIntervalSince1970:stamp/1000)
-        return name + " · " + date.formatted(date:.omitted,time:.shortened)
-    }
-
     private func header(_ digest: HomeDigest,_ pending: Int) -> some View {
         let hour = Calendar.current.component(.hour,from:Date())
         let greeting = hour < 12 ? "早上好" : hour < 18 ? "下午好" : "晚上好"
-        return VStack(alignment:.leading,spacing:10) {
-            HStack {
-                Text(greeting + (store.profile.map { "，" + $0.name } ?? "")).font(.title2).lineLimit(2)
-                Spacer(minLength:4)
-                if let room = digest.recent.first {
-                    Button { store.openRoom(room.id) } label: {
-                        HStack(spacing:6) {
-                            Avatar(store:store,roomID:room.id,side:30)
-                            VStack(alignment:.leading) {
-                                Text(room.name).font(.subheadline).lineLimit(1)
-                                Text("继续对话").font(.meta).foregroundStyle(Color.muted)
-                            }
-                            Image(systemName:"chevron.right").font(.meta)
-                        }.frame(minHeight:44).contentShape(Rectangle())
-                    }.accessibilityIdentifier("home.resume")
+        return VStack(alignment:.leading,spacing:4) {
+            let salutation = Text(greeting + (store.profile.map { "，" + $0.name } ?? "")).font(.title2)
+            if pending > 0 {
+                let action = Button("有 \(pending) 件事等你确认 ›",action:showInbox)
+                    .font(.subheadline).foregroundStyle(Color.tabIndicator).frame(minHeight:44)
+                ViewThatFits(in:.horizontal) {
+                    HStack {
+                        salutation.fixedSize()
+                        Spacer(minLength:8)
+                        action.fixedSize()
+                    }
+                    VStack(alignment:.leading,spacing:0) {
+                        salutation
+                        action
+                    }
+                }
+            } else {
+                salutation
+            }
+            if digest.completed > 0 {
+                Text("上次登录后，助手们完成了 \(digest.completed) 个任务。").font(.subheadline)
+            }
+            if pending == 0 {
+                if digest.unread > 0 {
+                    Text("助手发来的消息还有 \(digest.unread) 条未读。").font(.subheadline)
+                } else if digest.completed == 0 {
+                    Text(store.reconnecting || !store.resourceErrors.isEmpty ? "部分信息暂不可用" : "暂时没有需要你处理的事情。").font(.subheadline)
                 }
             }
-            VStack(alignment:.leading,spacing:3) {
-                if digest.completed > 0 { Text("上次登录后，助手们完成了 \(digest.completed) 个任务。") }
-                if pending > 0 {
-                    Button("有 \(pending) 件事等你确认 ›",action:showInbox).foregroundStyle(Color.tabIndicator)
-                } else if digest.unread > 0 {
-                    Text("助手发来的消息还有 \(digest.unread) 条未读。")
-                } else if digest.completed == 0 {
-                    Text(store.reconnecting || !store.resourceErrors.isEmpty ? "部分信息暂不可用" : "暂时没有需要你处理的事情。")
-                }
-            }.font(.subheadline)
-        }.padding(.horizontal,8).padding(.vertical,10)
+            if let room = digest.recent.first {
+                Button { store.openRoom(room.id) } label: {
+                    HStack(spacing:8) {
+                        Avatar(store:store,roomID:room.id,side:30)
+                        Text(room.name).font(.subheadline).lineLimit(1)
+                            .frame(maxWidth:.infinity,alignment:.leading)
+                        Text("继续对话").font(.meta).foregroundStyle(Color.muted).layoutPriority(1)
+                        Image(systemName:"chevron.right").font(.meta)
+                    }.frame(minHeight:44).contentShape(Rectangle())
+                }.accessibilityIdentifier("home.resume")
+            }
+        }.padding(.horizontal,3).padding(.top,6)
+    }
+
+    private func group<Rows:View>(@ViewBuilder rows:() -> Rows) -> some View {
+        VStack(alignment:.leading,spacing:0) { rows() }
+            .padding(.leading,12).padding(.trailing,rowTrailingInset)
+            .background(Color.surface,in:RoundedRectangle(cornerRadius:14))
     }
 
     private func card<Rows:View>(_ title:String,_ all:@escaping () -> Void,@ViewBuilder rows:() -> Rows) -> some View {
+        section(title,all) { group(rows:rows) }
+    }
+
+    private func section<Rows:View>(_ title:String,_ all:@escaping () -> Void,@ViewBuilder rows:() -> Rows) -> some View {
         VStack(alignment:.leading,spacing:0) {
             HStack {
                 Text(title).font(.body).accessibilityAddTraits(.isHeader)
                 Spacer()
                 Button("全部 ›",action:all).font(.copy).foregroundStyle(Color.muted)
                     .accessibilityLabel("全部" + title).frame(minHeight:44)
-            }
-            rows()
-        }.padding(.horizontal,15).padding(.bottom,6).background(Color.surface,in:RoundedRectangle(cornerRadius:15))
+            }.padding(.leading,3).padding(.trailing,rowTrailingInset)
+            VStack(alignment:.leading,spacing:7) { rows() }
+        }
     }
 
     private func lines(_ title:String,_ detail:String,titleLines:Int = 2) -> some View {
         VStack(alignment:.leading,spacing:4) {
             Text(title).font(.subheadline).lineLimit(titleLines).truncationMode(.tail)
             Text(detail).font(.copy).foregroundStyle(Color.muted).lineLimit(1)
-        }.frame(maxWidth:.infinity,minHeight:55,alignment:.leading).multilineTextAlignment(.leading)
+        }.frame(maxWidth:.infinity,minHeight:44,alignment:.leading).multilineTextAlignment(.leading)
+            .padding(.vertical,5)
     }
 
     private func taskRow(_ task:BoardTask,_ date:Date?) -> some View {

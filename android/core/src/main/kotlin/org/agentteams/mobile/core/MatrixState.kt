@@ -74,6 +74,9 @@ private val replyFallback = Regex("""^(?:> [^\r\n]*\r?\n)+\r?\n""")
 
 private val modelHealthPattern = Regex("""AgentTeams Harness model check failed \(([a-z_]+)\)\. Check the Harness model configuration and gateway connectivity\. Diagnostic status: model-health\.json\.""")
 
+fun ChatMessage.recentForReading(now: Long): Boolean =
+    now - maxOf(timestamp, editedAt ?: timestamp) < 60_000L
+
 data class ChatMessage(val id: String, val sender: String, val timestamp: Long, val body: String, val content: JsonObject,
     val sourceIds: Set<String> = emptySet(), val stopped: Boolean = false,
     val revisionId: String = id, val relation: JsonObject? = content.obj("m.relates_to"), val ended: Boolean = false,
@@ -299,6 +302,7 @@ data class ChatRoom(
     val historyCursors: Map<String, String> = emptyMap(), val historyExhausted: Boolean = false,
     val memberAvatars: Map<String, String> = emptyMap(),
     val pendingHistory: MessageHistory? = null,
+    val detachedRoots: Set<String> = emptySet(),
     val typingUntil: Map<String, Long> = emptyMap(),
 ) {
     val events get() = timeline.events
@@ -319,18 +323,20 @@ data class ChatRoom(
     fun withHistory(from: String, page: MessagePage): ChatRoom {
         if (from != previousBatch) return this
         val merged = events.toMutableMap()
+        val detached = detachedRoots.toMutableSet()
         for (event in page.chunk) {
             if (event.room_id.isNotEmpty() && event.room_id != id) continue
+            detached.remove(event.event_id)
             if (event.event_id.isNotEmpty() && (event.isRedacted || event.event_id !in merged)) merged[event.event_id] = event
         }
         val previous = page.end.takeIf { page.chunk.isNotEmpty() && it != from }
-        val next = copy(timeline = timeline.copy(events = merged), previousBatch = previous,
+        val next = copy(timeline = timeline.copy(events = merged), detachedRoots = detached, previousBatch = previous,
             historyCursors = rememberCursor(from, page.chunk), historyExhausted = previous == null)
         val pending = pendingHistory ?: return next
         // Only a contiguous timeline page can close the gap, never a standalone /event.
         return when {
             encrypted -> next.copy(pendingHistory = null)
-            page.chunk.any { it.event_id == pending.latest && (it.room_id.isEmpty() || it.room_id == id) } -> next.restoreHistory(pending)
+            pending.overlaps(page.chunk) -> next.restoreHistory(pending, page.chunk)
             previous == null || next.messages.size >= MESSAGE_HISTORY_LIMIT -> next.copy(pendingHistory = null)
             else -> next
         }
@@ -380,6 +386,7 @@ data class ChatRoom(
             }
         }
         return copy(powerLevels = levels, receipts = readers, threadReceipts = threads, fullyRead = marker, name = title, encrypted = encryption, members = people, memberAvatars = avatars,
+            detachedRoots = if (detachedRoots.isEmpty()) detachedRoots else detachedRoots - incoming.filter { it.room_id.isEmpty() || it.room_id == id }.map { it.event_id }.toSet(),
             timeline = changed?.let { timeline.updated(it, incoming) } ?: timeline)
     }
     private val redacted get() = timeline.redacted
@@ -391,7 +398,7 @@ data class ChatRoom(
         if (event.event_id !in missingRoots || event.type != "m.room.message" || event.replacementId != null ||
             event.room_id.isNotEmpty() && event.room_id != id ||
             timeline.edits[event.event_id].orEmpty().none { it.sender == event.sender }) return this
-        return copy(timeline = timeline.copy(events = events + (event.event_id to event)))
+        return copy(timeline = timeline.copy(events = events + (event.event_id to event)), detachedRoots = detachedRoots + event.event_id)
     }
 
     fun searchResults(term: String, hits: List<MatrixEvent>): List<ChatMessage> {
@@ -552,7 +559,7 @@ data class MatrixState(
         response.rooms.join.forEach { (id, joined) ->
             var room = nextRooms[id] ?: ChatRoom(id)
             val history = if (joined.timeline.limited) room.pendingHistory ?: room.cachedHistory() else null
-            room = if (joined.timeline.limited) room.copy(timeline = room.timeline.afterGap(), fullMembership = false,
+            room = if (joined.timeline.limited) room.copy(timeline = room.timeline.afterGap(), detachedRoots = emptySet(), fullMembership = false,
                 previousBatch = joined.timeline.prev_batch, historyCursors = emptyMap(), historyExhausted = false)
                 else room.copy(previousBatch = if (room.historyExhausted) null else room.previousBatch ?: joined.timeline.prev_batch)
             room = room.copy(historyCursors = room.rememberCursor(joined.timeline.prev_batch, joined.timeline.events.asReversed()))
@@ -564,7 +571,7 @@ data class MatrixState(
                 }
                 room = room.copy(typingUntil = users.associateWith { deadline })
             }
-            if (history != null && !room.encrypted) room = room.restoreHistory(history)
+            if (history != null && !room.encrypted) room = room.restoreHistory(history, joined.timeline.events)
             if (room.encrypted) room = room.copy(pendingHistory = null)
             joined.unread_notifications?.let { room = room.copy(unread = it.notification_count, highlights = it.highlight_count) }
             nextRooms[id] = room; nextInvites.remove(id)

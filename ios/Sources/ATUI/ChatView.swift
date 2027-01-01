@@ -2,6 +2,20 @@ import SwiftUI
 import UniformTypeIdentifiers
 import ATCore
 
+// The pagination control is not conversation content. Count the actual layout,
+// including folded progress, line wrapping and the user's text size.
+struct HistoryFill: Equatable {
+    let window: UUID
+    let cursor: String
+    static let controlHeight: CGFloat = 44
+
+    init?(window:UUID, cursor:String?, content:CGFloat, viewport:CGFloat) {
+        guard let cursor, viewport > 0, content - Self.controlHeight < viewport else { return nil }
+        self.window = window
+        self.cursor = cursor
+    }
+}
+
 struct ChatView: View {
     @Bindable var store: AppStore
     let destination: RoomDestination
@@ -16,6 +30,7 @@ struct ChatView: View {
     @State private var visibleReply: String?
     @Environment(SpeechInput.self) private var voice
     @State private var previewDraft: UUID?
+    @State private var correction = VoiceCorrection()
     private var voiceBusy: Bool { voice.draft.scope == key && voice.draft.busy }
     private var recordingBar: Bool { voice.draft.scope == key && voice.draft.showsRecordingBar }
     private var canSendVoice: Bool { voice.draft.phase == .recording && voice.draft.scope == key }
@@ -36,6 +51,9 @@ struct ChatView: View {
     @State private var ready = false
     @State private var roomError: String?
     @State private var loadingHistory = false
+    @State private var measuredFill: HistoryFill?
+    @State private var fillWindow: UUID?
+    @State private var requestedPages = Set<String>()
     @State private var historyPull: Task<Void,Never>?
     @State private var failedHistoryCursor: String?
     @State private var legacyPull: Date?
@@ -87,7 +105,10 @@ struct ChatView: View {
     }
 
     private var displayTitle: String {
-        guard let parent = destination.parentID else { return destination.name }
+        guard let parent = destination.parentID else {
+            guard destination.target == nil else { return destination.name }
+            return store.tasks.chatTitle(room:destination.id, fallback:destination.name)
+        }
         return store.topics[parent]?.first(where: { $0.roomId == destination.id })?.title ?? destination.name
     }
     private var isAssistant: Bool { store.topicParent(destination) != nil }
@@ -96,9 +117,7 @@ struct ChatView: View {
     }
     private var runs: [Execution] { store.active(destination.id) }
     private var selectedRun: Execution? {
-        let single = destination.team != nil || store.tasks.contains { $0.roomID == destination.id }
-        guard draft.targets.count <= 1 else { return nil }
-        return room?.controlTarget(runs,mention:draft.targets.first,reply:draft.reply ?? thread,single:single)
+        store.executionTarget(destination,targets:draft.targets)
     }
     private var route: SendRoute { store.sendRoute(draft,room:destination.id,selected:selectedRun) }
     private var writable: Bool { destination.newTopic || store.canPost(destination.id) }
@@ -304,8 +323,8 @@ struct ChatView: View {
                     HStack(spacing: 8) {
                         Avatar(store: store, roomID: destination.id, side: 30)
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(destination.name).font(.bar).lineLimit(1)
-                                .accessibilityLabel(destination.name + "、" + role)
+                            Text(displayTitle).font(.bar).lineLimit(1)
+                                .accessibilityLabel(displayTitle + "、" + role)
                                 .accessibilityAddTraits(.isHeader)
                                 .accessibilityIdentifier("chat.heading")
                             HStack(spacing:6) {
@@ -367,12 +386,14 @@ struct ChatView: View {
         }
     }
 
-    private var historyAnchor: String? {
-        guard ready, !locating else { return nil }
-        return room?.pendingHistory?.latest
+    private var historyAnchor: HistoryFill? {
+        guard ready, !locating, thread == nil, let room, let measuredFill,
+              room.historyWindow == measuredFill.window, room.previousBatch == measuredFill.cursor,
+              !room.encrypted, !store.readOnly.contains(destination.id) else { return nil }
+        return measuredFill
     }
 
-    var body: some View {
+    private var visibleConversation: some View {
         conversationWithNavigation
         .overlay(alignment:.leading) {
             if let parent = store.topicParent(destination) {
@@ -403,6 +424,10 @@ struct ChatView: View {
             historyPull?.cancel(); visible = false; showMentions = false; restoreAnchor = nil
         }
         .onChange(of:key) { _,_ in historyPull?.cancel() }
+    }
+
+    private var interactiveConversation: some View {
+        visibleConversation
         .onChange(of:voiceAction?.wrappedValue, initial:true) { _, action in
             guard let action,
                   case .room(let current) = store.path.last, current.id == destination.id else { return }
@@ -469,17 +494,40 @@ struct ChatView: View {
         .onChange(of:timelineCovered) { _, covered in
             if !covered { acknowledge() }
         }
+    }
+
+    var body: some View {
+        interactiveConversation
         .task(id:searchTarget) {
             guard let id = searchTarget else { return }
             roomError = nil
             await locate(id)
             guard !Task.isCancelled else { return }
-            failedSearchTarget = roomError == nil ? nil : id
-            if roomError != nil { searchTarget = nil }
+            if roomError != nil {
+                failedSearchTarget = id
+                searchTarget = nil
+            } else {
+                failedSearchTarget = nil
+            }
         }
-        .task(id:historyAnchor) {
-            guard historyAnchor != nil else { return }
-            try? await store.reconnectHistory(destination.id)
+        // Bind each task to the layout that created it. A cancelled task for
+        // the previous layout must never claim the newly measured cursor.
+        .task(id:historyAnchor) { [page = historyAnchor] in
+            guard let page, !Task.isCancelled, !loadingHistory, page == historyAnchor else { return }
+            if fillWindow != page.window {
+                fillWindow = page.window
+                requestedPages.removeAll()
+                failedHistoryCursor = nil
+            }
+            guard !requestedPages.contains(page.cursor) else { return }
+            loadingHistory = true
+            defer { loadingHistory = false }
+            do {
+                try await store.loadOpeningHistory(destination.id,page:page)
+                if !Task.isCancelled { requestedPages.insert(page.cursor) }
+            } catch {
+                if !Task.isCancelled && historyAnchor == page { failedHistoryCursor = page.cursor }
+            }
         }
         .task(id:room?.missingEditRoots) {
             guard ready, !locating, room?.missingEditRoots.isEmpty == false else { return }
@@ -652,13 +700,14 @@ struct ChatView: View {
         let markers = inputs?.markers ?? [:]
         let hidden = inputs?.hidden ?? []
         let messages = hidden.isEmpty ? allRows : allRows.filter { !hidden.contains($0.message.id) }
-        let startIndex = tailStart.flatMap { id in messages.firstIndex { $0.id == id } } ?? max(0,messages.count - Self.pageSize)
+        let measuredStart = tailStart.flatMap { id in messages.firstIndex { $0.id == id } }
+        let startIndex = measuredStart ?? max(0,messages.count - Self.pageSize)
         #if os(iOS)
         // Only older history is lazy. Keep the reply and bottom anchor in
         // the measured outer stack, including on the first nonempty render.
         let measureRows = true
-        // Keep short rooms in one measured stack as edits arrive.
-        let boundary = messages.count <= 64 ? 0 : HistoryFrames.tailBoundary(count:messages.count,start:startIndex,pageSize:Self.pageSize)
+        let boundary = HistoryFrames.visibleBoundary(count:messages.count, measuredStart:measuredStart,
+                                                     pageSize:Self.pageSize, following:following)
         #else
         let measureRows = measuredLayout ?? (!messages.isEmpty && messages.count <= 16 &&
             (destination.parentID != nil || (assistant == nil && store.tasks.contains { $0.roomID == destination.id })))
@@ -720,6 +769,9 @@ struct ChatView: View {
                                    searchSummary:match,elapsed:turnDurations[row.id],control:row.id == actionRow ? selected : nil,
                                    managerInput:manager,secureMarker:markers[message.id],peer:peer,groupReadStatus:showGroupReads,
                                    groupChat:groupChat, historicalAnswer:fold)
+                                #if os(iOS)
+                                .modifier(ReadingLatestMessage(revision: index == messages.count - 1 ? max(message.timestamp, message.updatedAt) : nil))
+                                #endif
                                 .padding(.top,replyInset(messages,at:index,assistant:assistant != nil))
                                 .background {
                                     if index < 3 || draft.reply == message.id || message.content["url"]?.string?.hasPrefix("mxc://") == true {
@@ -794,7 +846,7 @@ struct ChatView: View {
                                 Text("下拉查看更早消息")
                                     .accessibilityAction(named:"加载更早消息",loadHistory)
                             }
-                        }.font(.meta).foregroundStyle(Color.muted).frame(minHeight:44)
+                        }.font(.meta).foregroundStyle(Color.muted).frame(minHeight:HistoryFill.controlHeight)
                         #if os(iOS)
                         .background { HistoryOffset(anchor:$restoreAnchor,frames:frames,saved:nil).allowsHitTesting(false) }
                         #endif
@@ -830,6 +882,17 @@ struct ChatView: View {
                         }
                         .onDisappear { if #unavailable(iOS 18, macOS 15) { following = false } }
                 }.padding(.vertical, 7)
+                // Receipt-only pages advance the cursor without changing the stack height.
+                // Remeasure only this probe, preserving row identity and scroll position.
+                .background {
+                    Color.clear
+                        .onGeometryChange(for:HistoryFill?.self) { [window = room?.historyWindow, cursor = room?.previousBatch] geometry in
+                            guard let window, let viewport = geometry.bounds(of:.scrollView) else { return nil }
+                            return HistoryFill(window:window,cursor:cursor,content:geometry.size.height,viewport:viewport.height)
+                        } action: { measuredFill = $0 }
+                        .id(room?.previousBatch)
+                        .allowsHitTesting(false)
+                }
                 .onGeometryChange(for:Int.self) { Int($0.size.height.rounded()) } action: { height in
                     frames.contentHeight = CGFloat(height)
                     if #available(iOS 18, macOS 15, *) { return }
@@ -840,18 +903,18 @@ struct ChatView: View {
             }
             .overlay {
                 if messages.isEmpty && roomError == nil {
-                    if !ready || loadingHistory || historyAnchor != nil {
+                    if !ready || loadingHistory {
                         ProgressView("加载消息…")
                     } else {
                         Text("暂无消息").foregroundStyle(Color.muted)
                     }
                 }
             }
-            .onChange(of:messages.first?.id,initial:true) { _, _ in
+            .onChange(of:boundary < messages.count ? messages[boundary].id : nil,initial:true) { _, start in
                 #if !os(iOS)
                 if !messages.isEmpty, measuredLayout == nil { measuredLayout = measureRows }
                 #endif
-                if boundary < messages.count, tailStart != messages[boundary].id { tailStart = messages[boundary].id }
+                if tailStart != start { tailStart = start }
             }
             .accessibilityIdentifier("chat.timeline")
             .accessibilityValue("已加载 \(messages.count) 条消息")
@@ -872,7 +935,11 @@ struct ChatView: View {
                                          messages.first { $0.id == id || $0.eventIDs.contains(id) }
                                      }
                                      #if os(iOS)
-                                     proxy.scrollTo(target?.id ?? last.id,anchor:target == nil ? .bottom : (retry ? .top : .center))
+                                     if let target {
+                                         proxy.scrollTo(target.id,anchor:retry ? .top : .center)
+                                     } else if following {
+                                         proxy.scrollTo(last.id,anchor:.bottom)
+                                     }
                                      #else
                                      if let preferred, pages.contains(where:{ $0.id == preferred }) {
                                          proxy.scrollTo(preferred,anchor:.center)
@@ -1083,7 +1150,7 @@ struct ChatView: View {
     @State private var composerSlot: CGRect = .zero
 
     private var composer: some View {
-        let expanded = composerFocused || showMentions
+        let expanded = composerFocused || showMentions || recordingBar
         return VStack(spacing: 0) {
             let target = route
             let retryQueue = draft.failedQueue
@@ -1199,7 +1266,7 @@ struct ChatView: View {
                 }
             }
             #if os(iOS)
-            VoiceStatus(voice:voice,scope:key,original:draft.text) { text, request in
+            VoiceStatus(voice:voice,scope:key,original:draft.text,store:store,room:destination.id,correction:$correction) { text, request in
                 let unchanged = request?.transaction == store.drafts[key]?.transaction
                 draft.text = text
                 if #available(iOS 18, *) { selection = text.endIndex..<text.endIndex }
@@ -1209,7 +1276,7 @@ struct ChatView: View {
                 Task {
                     guard phase == .active, visible, store.path.last == .room(destination),
                           draft.transaction == transaction else { return }
-                    await send(request.route)
+                    await send(request.route,queue:request.queue)
                 }
             }.id(key)
             #endif
@@ -1256,7 +1323,6 @@ struct ChatView: View {
                     .overlay {
                         if recordingBar {
                             RecordingControls(wave:voice.waveform,started:voice.started,local:voice.local,
-                                              transcript:voice.draft.text.isEmpty ? draft.text : voice.draft.text,
                                               cancel:voice.reset,stop:{ voice.stop() })
                         }
                     }
@@ -1274,12 +1340,17 @@ struct ChatView: View {
                             (voiceBusy ? !canSendVoice || retryQueue != nil :
                                 draft.attachment == nil && draft.references.isEmpty && draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                 }.padding(.horizontal,6)
-                // Keep the same editor and selection while moving it above the tools.
-                messageField
-                    .disabled(!canCompose)
-                    .opacity(recordingBar ? 0 : 1)
-                    .allowsHitTesting(!recordingBar)
-                    .accessibilityHidden(recordingBar)
+                Group {
+                    #if os(iOS)
+                    if recordingBar {
+                        DictationField(text:voice.draft.preview(addingTo:draft.text))
+                    } else {
+                        messageField.disabled(!canCompose)
+                    }
+                    #else
+                    messageField.disabled(!canCompose)
+                    #endif
+                }
                     .frame(width:expanded ? nil : composerSlot.width)
                     .padding(.leading,expanded ? 15 : composerSlot.minX)
                     .padding(.trailing,expanded ? 15 : 0)
@@ -1425,6 +1496,9 @@ struct ChatView: View {
 
     private func send(_ target: SendRoute, queue: Execution? = nil) async {
         guard let sessionID = store.session?.id, !draft.busy, !voiceBusy, !sending, !changedTarget, target == route else { return }
+        #if os(iOS)
+        if correction.enqueue(scope:key,transaction:draft.transaction,route:target,queue:queue) { return }
+        #endif
         let outgoing = draft
         let originalKey = key
         var text = outgoing.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1475,7 +1549,8 @@ struct ChatView: View {
             text = TeamFile.body(text,references:outgoing.references)
         }
         guard let room = store.matrix.rooms[sendID], let user = store.session?.userID else { return }
-        outgoing.address(&text,extra:&extra,room:room,user:user,leader:destination.team != nil ? destination.target : nil)
+        outgoing.address(&text,extra:&extra,room:room,user:user,leader:destination.team != nil ? destination.target : nil,
+                         agents:isAssistant ? [] : Set(store.workers.compactMap(\.matrixUserID)))
         if outgoing.edit == nil, extra["m.mentions"] == nil, queue == nil,
            case .message = target,
            let peer = room.workerRecipient(user:user,directory:store.workers.map { ($0.roomID,$0.matrixUserID) }) {
@@ -1603,11 +1678,6 @@ struct ChatView: View {
         do {
             if !store.readOnly.contains(destination.id) { try await store.loadRoom(destination.id) }
             guard !Task.isCancelled else { return }
-            if destination.event == nil && !destination.mention {
-                // Keep the available timeline and pagination if the optional backfill fails.
-                try? await store.loadTaskContext(destination.id)
-                try Task.checkCancellation()
-            }
             do { readPosition = try await store.readPosition(for:destination) }
             catch is CancellationError { return }
             catch {
@@ -1819,6 +1889,14 @@ final class HistoryFrames {
     static func candidates(_ rows: [ConversationRow]) -> [String] {
         // A process at the page boundary may fold into a different row after prepending.
         rows.prefix(3).sorted { $0.process == nil && $1.process != nil }.map(\.id)
+    }
+
+    // Preserve the identity of the two stacks while reading. Moving rows
+    // from VStack to LazyVStack replaces real heights with estimates.
+    static func visibleBoundary(count:Int, measuredStart:Int?, pageSize:Int, following:Bool) -> Int {
+        if !following, let measuredStart { return measuredStart }
+        guard count > 64 else { return 0 }
+        return tailBoundary(count:count,start:measuredStart ?? max(0,count-pageSize),pageSize:pageSize)
     }
 
     // Move only complete pages into history. Appending a single row should

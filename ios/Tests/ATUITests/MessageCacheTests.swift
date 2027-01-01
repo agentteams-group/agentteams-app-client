@@ -36,6 +36,58 @@ struct MessageCacheTests {
                     state_key:nil,redacts:nil,content:["body":.string("消息\(n)")])
     }
 
+    @Test func cacheJoinsOnTimelineIDWhenLatestEditWasSuperseded() throws {
+        var old = ChatRoom(id:"!a:s")
+        old.previousBatch = "old"
+        func edit(_ n:Int) -> MatrixEvent {
+            MatrixEvent(event_id:"$e\(n)",sender:"@a:s",type:"m.room.message",origin_server_ts:Double(n),
+                        state_key:nil,redacts:nil,content:ChatMessage.editContent(event:"$2",text:"v\(n)"))
+        }
+        old.ingest([event(1),event(2),edit(3)])
+        let saved = try #require(old.historySnapshot())
+        var room = ChatRoom(id:old.id)
+        room.previousBatch = "gap"
+        room.ingest([edit(4)])
+        room.restoreOriginals([event(2)])
+        room.restoreHistory(saved,timeline:[edit(4)])
+        #expect(room.pendingHistory != nil)
+        room.prepend([event(2)],end:"more",from:"gap")
+        #expect(room.messages.map(\.body) == ["消息1","v4"])
+        #expect(room.previousBatch == "old")
+        var reopened = ChatRoom(id:old.id)
+        let sync = [event(2),edit(4)]
+        reopened.ingest(sync)
+        reopened.restoreHistory(saved,timeline:sync)
+        #expect(reopened.messages.map(\.body) == ["消息1","v4"])
+        #expect(reopened.pendingHistory == nil)
+    }
+
+    @Test func diskKeepsRecentlyViewedPagesWhileAnOlderGapRemains() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:folder) }
+        let account = UUID()
+        let cache = MessageCache(directory:folder)
+        var old = ChatRoom(id:"!a:s")
+        old.ingest([event(1),event(2)])
+        old.historyExhausted = true
+        var room = ChatRoom(id:old.id)
+        room.previousBatch = "start"
+        room.ingest([event(20)])
+        room.restoreHistory(try #require(old.cachedHistory()),timeline:[event(20)])
+        room.prepend((10...19).reversed().map(event),end:"gap",from:"start")
+        cache.save(room,account:account)
+        let saved = await cache.read(account:account,joined:[old.id])
+        var reopened = ChatRoom(id:old.id)
+        reopened.ingest([event(20)])
+        reopened.restoreHistory(try #require(saved[old.id]),timeline:[event(20)])
+        #expect(reopened.messages.map(\.id) == (10...20).map { "$\($0)" })
+        #expect(reopened.previousBatch == "gap")
+        reopened.prepend((2...9).reversed().map(event),end:"extra",from:"gap")
+        #expect(reopened.pendingHistory == nil)
+        #expect(reopened.historyExhausted)
+        #expect(reopened.messages.map(\.id) == (1...20).map { "$\($0)" })
+    }
+
     @Test func historyOverlapAndLateEditKeepLiveTail() throws {
         var old = ChatRoom(id:"!a:s")
         old.ingest((1...40).map(event))

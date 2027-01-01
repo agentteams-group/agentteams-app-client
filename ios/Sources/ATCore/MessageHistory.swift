@@ -27,10 +27,41 @@ package struct CachedHistory: Codable, Sendable {
     package let previous: String?
     package let exhausted: Bool
     package var requiresDirectory: Bool?
+    // A new sync can be separated from already cached pages by a real gap.
+    // Keep the windows separate until a timeline page overlaps them.
+    var older: [CachedHistory]?
+    var detached: Set<String>?
+
+    func overlaps(_ batch: [MatrixEvent]) -> Bool {
+        batch.contains { event in
+            guard let id = event.event_id, event.state_key == nil,
+                  event.room_id == nil || event.room_id == roomID,
+                  event.type == "m.room.message", events[id]?.type == event.type else { return false }
+            return detached?.contains(id) != true
+        }
+    }
 }
 
 extension ChatRoom {
     package static let cacheLimit = 2000
+
+    package func historySnapshot() -> CachedHistory? {
+        guard !encrypted else { return nil }
+        guard var head = cachedHistory() else { return pendingHistory }
+        if var previous = pendingHistory, previous.roomID == id, messages.count < Self.cacheLimit {
+            let older = previous.older ?? []
+            previous.older = nil
+            var windows = [previous]
+            var remaining = Self.cacheLimit - messages.count - previous.events.count
+            for window in older {
+                if remaining <= 0 { break }
+                windows.append(window)
+                remaining -= window.events.count
+            }
+            head.older = windows
+        }
+        return head
+    }
 
     package func cachedHistory() -> CachedHistory? {
         guard !encrypted else { return nil }
@@ -54,22 +85,37 @@ extension ChatRoom {
             ids.contains(id) || revisions.contains(id) || event.type == "m.room.redaction"
         }
         return CachedHistory(roomID:id,latest:latest,events:kept,cursors:cursors,previous:previous,
-                             exhausted:!cut && historyExhausted)
+                             exhausted:!cut && historyExhausted,detached:detachedRoots.intersection(ids))
     }
 
     package mutating func restoreHistory(_ history: CachedHistory, timeline: [MatrixEvent]? = nil) {
         // Never bridge a sync gap or overwrite a live edit or redaction.
         guard !encrypted, history.roomID == id else { return }
-        guard events[history.latest] != nil,
-              timeline?.contains(where: { $0.event_id == history.latest }) != false else {
+        let batch = timeline ?? events.values.filter { !detachedRoots.contains($0.event_id ?? "") }
+        guard history.overlaps(batch) else {
             pendingHistory = previousBatch != nil && messages.count < Self.cacheLimit ? history : nil
             return
         }
+        let liveIDs = Set(batch.compactMap(\.event_id))
+        var windows = history.older ?? []
+        var current = history
         pendingHistory = nil
-        events.merge(history.events) { live,_ in live }
-        historyCursors.merge(history.cursors) { live,_ in live }
-        previousBatch = history.previous
-        historyExhausted = history.exhausted
+        while true {
+            detachedRoots.formUnion(current.detached ?? [])
+            events.merge(current.events) { live,_ in live }
+            historyCursors.merge(current.cursors) { live,_ in live }
+            previousBatch = current.previous
+            historyExhausted = current.exhausted
+            guard !windows.isEmpty else { break }
+            current = windows.removeFirst()
+            guard current.roomID == id else { break }
+            if !current.overlaps(batch) {
+                current.older = windows.isEmpty ? nil : windows
+                pendingHistory = current
+                break
+            }
+        }
+        detachedRoots.subtract(liveIDs)
         ingest([])
     }
 

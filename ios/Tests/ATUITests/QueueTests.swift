@@ -139,6 +139,18 @@ struct QueueTests {
         #expect(members.compactMap { $0.object?["kind"]?.string } == ["agent","member","human","human"])
     }
 
+    @Test func unaddressedGroupTextAndVoiceNeverSteerTheSoleWorker() throws {
+        let store = try setup(worker:true)
+        let destination = RoomDestination(id:room,name:"Task",target:nil)
+        store.matrix.rooms[room]?.members["@leader:s"] = "Leader"
+        let draft = Draft(text:"跟踪 PR 进度")
+        let implicit = store.executionTarget(destination,targets:draft.targets)
+        #expect(implicit == nil)
+        #expect(store.sendRoute(draft,room:room,selected:implicit).eventType == "m.room.message")
+        let run = try #require(store.executionTarget(destination,targets:["@a:s"]))
+        #expect(store.sendRoute(Draft(text:"继续",mention:"@a:s"),room:room,selected:run).eventType == "com.agentteams.group_control")
+    }
+
     @Test func multipleMentionsTravelWithTheExactGroupTargetsAndMembershipIsRechecked() async throws {
         let store = try setup()
         store.workers = [try JSONDecoder().decode(Assistant.self,from:Data(#"{"name":"b","matrixUserID":"@b:s"}"#.utf8))]
@@ -1029,6 +1041,26 @@ struct QueueTests {
         store.matrix.rooms[room]?.ingest([event])
     }
 
+    private func fill(_ store:AppStore, content:CGFloat, viewport:CGFloat = 700) async throws {
+        guard let state = store.matrix.rooms[room],
+              let page = HistoryFill(window:state.historyWindow,cursor:state.previousBatch,content:content,viewport:viewport) else { return }
+        try await store.loadOpeningHistory(room,page:page)
+    }
+
+    @Test func fullCachedViewportSkipsHistoryRequest() async throws {
+        let store = try setup()
+        store.matrix.rooms[room]?.previousBatch = "older"
+        let saved = try #require(store.matrix.rooms[room]?.cachedHistory())
+        store.matrix.rooms[room]?.restoreHistory(saved)
+        var calls = 0
+        QueueProtocol.handle = { _ in calls += 1; return 503 }
+        defer { QueueProtocol.handle = nil }
+        try await fill(store,content:744)
+        try await fill(store,content:1400)
+        #expect(calls == 0)
+        #expect(store.matrix.rooms[room]?.previousBatch == "older")
+    }
+
     @Test func cachedContextReconnectsAcrossMoreThanEightPagesAndStopsAtOverlap() async throws {
         let store = try setup()
         store.matrix.rooms[room]?.previousBatch = "older"
@@ -1047,11 +1079,44 @@ struct QueueTests {
             return 200
         }
         defer { QueueProtocol.handle = nil; QueueProtocol.state = nil }
-        try await store.reconnectHistory(room)
-        try await store.reconnectHistory(room)
+        for _ in 0..<10 { try await fill(store,content:130) }
+        try await fill(store,content:1000)
         #expect(calls == 10)
         #expect(store.matrix.rooms[room]?.previousBatch == "older")
         #expect(store.matrix.rooms[room]?.messages.map(\.id) == ["$1","$2","$30"])
+    }
+
+    @Test func reopeningSparseRoomLoadsReadableHistoryEvenWithRecentAnswers() async throws {
+        let store = try setup()
+        store.matrix.rooms[room]?.previousBatch = "recent"
+        let recent = try JSONDecoder().decode(MatrixEvent.self,from:Data(#"""
+        {"type":"m.room.message","event_id":"$latest","sender":"@a:s","origin_server_ts":50,
+         "content":{"msgtype":"m.text","body":"已提交，请检查"}}
+        """#.utf8))
+        store.matrix.rooms[room]?.ingest([recent])
+        var cursors = [String]()
+        QueueProtocol.handle = { request in
+            let from = URLComponents(url:request.url!,resolvingAgainstBaseURL:false)?.queryItems?.first { $0.name == "from" }?.value ?? ""
+            cursors.append(from)
+            switch from {
+            case "recent": QueueProtocol.state = #"{"chunk":[],"end":"progress"}"#
+            case "progress":
+                QueueProtocol.state = #"{"chunk":[{"event_id":"$control","type":"m.room.message","sender":"@a:s","content":{"body":"running","org.agentteams.progress_only":true}}],"end":"context"}"#
+            case "context":
+                let messages = (1...4).map { i in
+                    #"{"type":"m.room.message","event_id":"$past\#(i)","sender":"@u:s","origin_server_ts":\#(i),"content":{"body":"历史\#(i)"}}"#
+                }
+                QueueProtocol.state = #"{"chunk":[\#(messages.joined(separator:","))],"end":"older"}"#
+            default: return 503
+            }
+            return 200
+        }
+        defer { QueueProtocol.handle = nil; QueueProtocol.state = nil }
+        for height:CGFloat in [100,100,160,850] { try await fill(store,content:height) }
+        #expect(cursors == ["recent","progress","context"])
+        #expect(store.matrix.rooms[room]?.previousBatch == "older")
+        #expect(store.matrix.rooms[room]?.events["$past1"] != nil)
+        #expect(store.matrix.rooms[room]?.events["$latest"] != nil)
     }
 
     @Test func taskWithOnlyToolUpdatesRecoversControlsAndStopsAtContext() async throws {
@@ -1068,6 +1133,7 @@ struct QueueTests {
         var calls = 0
         QueueProtocol.handle = { _ in
             calls += 1
+            if calls == 3 { QueueProtocol.state = #"{"chunk":[]}"#; return 200 }
             QueueProtocol.state = calls == 1
                 ? #"{"chunk":[{"type":"m.reaction","event_id":"$reaction","content":{}}],"end":"b"}"#
                 : #"{"chunk":[{"type":"m.room.message","event_id":"$notice","origin_server_ts":20,"sender":"@a:s","content":{"com.agentteams.execution":{"run_id":"first","message_run_id":"msg-first","capabilities":["group_stop","group_steer"],"controllers":["@u:s"],"status":"running"}}},{"type":"m.room.message","event_id":"$goal","origin_server_ts":10,"sender":"@u:s","content":{"msgtype":"m.text","body":"任务目标"}}],"end":"c"}"#
@@ -1075,10 +1141,9 @@ struct QueueTests {
         }
         defer { QueueProtocol.handle = nil; QueueProtocol.state = nil }
         #expect(store.active(room).isEmpty)
-        try await store.loadTaskContext(room)
-        try await store.loadTaskContext(room)
-        #expect(calls == 2)
-        #expect(store.matrix.rooms[room]?.previousBatch == "c")
+        for height:CGFloat in [100,100,280,280] { try await fill(store,content:height) }
+        #expect(calls == 3)
+        #expect(store.matrix.rooms[room]?.previousBatch == nil)
         #expect(store.active(room).first?.stop == true)
         #expect(store.matrix.rooms[room]?.conversation(agents:["@a:s"]).map(\.id) == ["$goal","$tool"])
     }
@@ -1472,7 +1537,7 @@ private final class QueueProtocol: URLProtocol, @unchecked Sendable {
                 guard let key = event.event_id, seen.insert(key).inserted else { continue }
                 let current = try #require(store.matrix.rooms[id])
                 let active = store.active(id)
-                let target = current.controlTarget(active,mention:nil,reply:nil,single:false)
+                let target = current.controlTarget(active,mention:nil,directPeer:assistant)
                 store.matrix.rooms[id]?.ingest([event])
                 guard let target,
                       event.content["com.agentteams.execution"]?.object?["status"] == .string("completed"),

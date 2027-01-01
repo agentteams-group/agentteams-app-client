@@ -36,6 +36,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.agentteams.mobile.core.ChatExecution
 import org.agentteams.mobile.core.AccountSession
+import org.agentteams.mobile.core.DeviceDictation
 import org.agentteams.mobile.core.transcribeSpeech
 
 // Only use a speculative transcript after the full silence window. A resumed
@@ -123,7 +124,8 @@ internal fun hasDeviceRecognizer(context: android.content.Context) =
     val busy = active != null || recording != null
     var seconds by remember { mutableIntStateOf(0) }
     var sendAfter by remember { mutableStateOf(false) }
-    var partial by remember { mutableStateOf("") }
+    var dictation by remember { mutableStateOf(DeviceDictation()) }
+    val partial = dictation.partial
     var levels by remember { mutableStateOf(List(10) { 0f }) }
     fun level(value: Float) { levels = levels.drop(1) + value }
     fun close() {
@@ -160,7 +162,7 @@ internal fun hasDeviceRecognizer(context: android.content.Context) =
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
         if (!allowed) { error("请授权麦克风后重试，或继续输入文字"); return@rememberLauncherForActivityResult }
         if (!enabled || busy || latestRoute != recordedRoute) return@rememberLauncherForActivityResult
-        partial = ""
+        dictation = DeviceDictation()
         sendAfter = false
         levels = List(10) { 0f }
         val local = cloud == null && hasDeviceRecognizer(context)
@@ -232,19 +234,21 @@ internal fun hasDeviceRecognizer(context: android.content.Context) =
                 override fun onBufferReceived(buffer: ByteArray?) {}
                 override fun onEndOfSpeech() { if (active === recognizer) status = "正在转写…" }
                 override fun onPartialResults(partialResults: Bundle?) {
-                    if (active === recognizer) partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                    if (active === recognizer) dictation = dictation.update(partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull())
                 }
                 override fun onEvent(eventType: Int, params: Bundle?) {}
-                override fun onError(code: Int) {
+                private fun complete(text: String?, failure: String) {
                     if (active !== recognizer) return
+                    val result = dictation.finish(text, navigation, sendAfter)
                     close()
-                    error(if (continuous && (code == SpeechRecognizer.ERROR_SPEECH_TIMEOUT || code == SpeechRecognizer.ERROR_NO_MATCH)) "未听到语音" else "语音识别失败（$code），可重新录音")
+                    if (latestRoute != recordedRoute) return
+                    if (result == null) error(failure) else onResult(result.first, result.second)
+                }
+                override fun onError(code: Int) {
+                    complete(null, if (continuous && (code == SpeechRecognizer.ERROR_SPEECH_TIMEOUT || code == SpeechRecognizer.ERROR_NO_MATCH)) "未听到语音" else "语音识别失败（$code），可重新录音")
                 }
                 override fun onResults(results: Bundle?) {
-                    if (active !== recognizer) return
-                    val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                    close()
-                    if (text.isNullOrBlank()) error("未识别到文字，请重试") else if (latestRoute == recordedRoute) onResult(text, sendAfter)
+                    complete(results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull(), "未识别到文字，请重试")
                 }
             })
             recognizer.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)

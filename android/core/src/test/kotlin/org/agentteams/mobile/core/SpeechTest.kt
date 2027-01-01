@@ -9,6 +9,15 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 
 class SpeechTest {
+    @Test fun deviceSnapshotsKeepInterruptedChatAsDraftOnly() {
+        val progress = DeviceDictation().update("第一").update("第一段").update(null).update(" ")
+        assertEquals("第一段" to false, progress.finish(null, false, true))
+        assertEquals("第一段" to false, progress.finish("", false, true))
+        assertNull(progress.finish(null, true, true))
+        assertNull(DeviceDictation().finish(null, false, true))
+        assertEquals("第一段完成" to true, progress.finish("第一段完成", false, true))
+    }
+
     @Test fun cloudSpeechUsesAccountAuthAndMonoPcm() = runBlocking {
         MockWebServer().use { server ->
             val host = server.url("/").toString()

@@ -108,3 +108,23 @@ struct DeliveryTests {
         #expect(message.captionOrText.isEmpty)
     }
 }
+
+extension DeliveryTests {
+    @Test func generatedTaskRoomUsesMatchingBoardTitle() {
+        let task = BoardTask(id:"x",taskID:"task-123",projectID:"p",teamID:"t",title:"架构分析",
+                             projectTitle:"项目",status:"running",assignee:"a",roomID:"!room:s",summary:nil)
+        #expect([task].chatTitle(room:"!room:s",fallback:"TASK: task-123") == "架构分析")
+        #expect([task].chatTitle(room:"!other:s",fallback:"TASK：task-123") == "任务会话")
+        #expect([task].chatTitle(room:"!room:s",fallback:"协作讨论") == "协作讨论")
+    }
+
+    @Test func singleReviewNoteRemainsReadableAndActionable() throws {
+        let input = try JSONDecoder().decode([String:JSONValue].self,from:Data(#"""
+        {"round":2,"verdict":"blocked","issues":[{"id":"i1","severity":"blocker","anchor":"先核对已有产物","owner_node":"exec-2"}]}
+        """#.utf8))
+        let report = try #require(ReviewReport(input))
+        #expect(report.conversationNote(body:"先核对已有产物") == "先核对已有产物")
+        #expect(report.conversationNote(body:"其他报告") == nil)
+        #expect(report.repairText(selected:["i1"],event:"$event")?.contains("先核对已有产物") == true)
+    }
+}

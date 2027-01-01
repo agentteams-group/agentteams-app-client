@@ -550,6 +550,15 @@ private fun groupAttachments(messages: List<ChatMessage>): List<ChatMessage> {
     return rows.filterNot { it.id in grouped }
 }
 
+fun JsonObject.conversationNote(body: String): String? {
+    val issue = reviewIssues.singleOrNull() ?: return null
+    return body.takeIf {
+        it.isNotBlank() && issue.text("anchor") == it && !issue.text("owner_node").isNullOrBlank() &&
+            issue.text("repro").isNullOrBlank() && text("summary").isNullOrBlank() &&
+            text("project_id").isNullOrBlank() && (text("title").isNullOrBlank() || text("title") == "审查报告")
+    }
+}
+
 val JsonObject.reviewIssues: List<JsonObject> get() {
     val round = (get("round") as? JsonPrimitive)?.takeUnless { it.isString }?.doubleOrNull
     if (round == null || !round.isFinite() || round < 1 ||
