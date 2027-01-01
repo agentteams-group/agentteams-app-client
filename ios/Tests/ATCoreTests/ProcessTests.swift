@@ -255,6 +255,66 @@ struct ProcessTests {
         }
     }
 
+    @Test(arguments:["completed","failed","stopped","stopping"])
+    func terminalOrStoppingReceiptSurvivesLateStartAndHistoryReplay(_ phase:String) {
+        func notice(_ id:Int,_ status:String) -> MatrixEvent {
+            event(id,[],extra:["com.agentteams.execution":.object(["status":.string(status),"run_id":.string("$origin")])])
+        }
+        let history = [notice(1,"running"),event(2,[start]),event(3,[],sender:"@me:s",extra:["body":.string("补充")]),
+                       event(4,[thinking]),notice(5,phase),notice(6,"running")]
+        for split in 0...history.count {
+            var room = ChatRoom(id:"!room:s")
+            room.ingest(Array(history.suffix(from:split)))
+            room.ingest(Array(history.prefix(split)))
+            let rows = room.conversation(agents:[agent])
+            #expect(rows.last?.process?.status == phase)
+            #expect(rows.compactMap(\.process).allSatisfy { $0.status != "running" })
+        }
+    }
+
+    @Test func pagedHistoryAndReopeningChooseTheSameOwner() throws {
+        var next = start
+        next["tool_call_id"] = .string("next")
+        var receipt = start
+        receipt["status"] = .string("failed")
+        let events = [event(1,[],extra:["com.agentteams.execution":.object(["status":.string("running"),"run_id":.string("$origin")])]),
+                      event(2,[start]),event(3,[],sender:"@me:s",extra:["body":.string("问 Leader")]),
+                      event(4,[next]),event(5,[receipt])]
+        let cached = try JSONDecoder().decode([MatrixEvent].self,from:JSONEncoder().encode(events))
+        for split in 0...cached.count {
+            var room = ChatRoom(id:"!room:s")
+            room.ingest(Array(cached.dropFirst(split)))
+            room.previousBatch = "page"
+            room.prepend(Array(cached.prefix(split).reversed()),end:nil,from:"page")
+            for combine in [true,false] {
+                let rows = room.conversation(agents:[agent],combineSupplements:combine)
+                #expect(rows.filter { $0.process?.active == true }.map(\.id) == ["$4"])
+                #expect(rows.first?.process?.showsLiveSteps == false)
+                #expect(rows.first?.process?.failures == 1)
+                #expect(rows.last?.process?.showsLiveSteps == true)
+            }
+        }
+    }
+
+    @Test func mixedTextAndToolsShareOneLiveOwnerWithOtherRows() {
+        let text: [String:JSONValue] = ["type":.string("text"),"text":.string("解释")]
+        var another = start
+        another["tool_call_id"] = .string("b")
+        var room = ChatRoom(id:"!room:s")
+        room.ingest([event(1,[start,text,another])])
+        func processes() -> [RunProcess] {
+            room.conversation(agents:[agent]).flatMap { row in
+                if let process = row.process { return [process] }
+                return row.message.segments.compactMap(\.process)
+            }
+        }
+        #expect(processes().map(\.continued) == [true,false])
+        room.ingest([event(2,[thinking])])
+        #expect(processes().map(\.continued) == [true,true,false])
+        room.ingest([event(3,[["type":.string("end"),"kind":.string("completed")]])])
+        #expect(processes().allSatisfy { $0.status == "completed" })
+    }
+
     @Test func toolReceiptsUpdateTheOriginalFoldAcrossOtherSpeakers() throws {
         var room = ChatRoom(id:"!room:s")
         var another = start

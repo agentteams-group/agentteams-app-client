@@ -120,6 +120,7 @@ public struct ChatMessage: Identifiable, Sendable {
     public var stopped = false
     var previewEnded = false
     package var hasSeparateRunStatus = false
+    var inlineRunPresentation = RunPresentation()
     var recoveredTiming = [Int:[String:JSONValue]]()
     public static func editContent(event: String, text: String) -> [String: JSONValue] {
         ["m.relates_to": .object(["rel_type": .string("m.replace"), "event_id": .string(event)]),

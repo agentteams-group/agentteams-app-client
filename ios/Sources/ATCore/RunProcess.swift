@@ -1,5 +1,22 @@
 import Foundation
 
+// Execution state belongs to a turn. A fold or an inline segment owns
+// live UI only when it is the last visible process in that turn.
+struct RunPresentation: Sendable {
+    var status: String?
+    var ownsLive = true
+
+    func apply(to process: inout RunProcess) {
+        if let status, !process.isTerminal {
+            process.status = status
+        }
+        if !ownsLive && !process.isTerminal {
+            process.continued = true
+            process.status = nil
+        }
+    }
+}
+
 public struct RunProcess: Sendable {
     public struct Step: Identifiable, Sendable {
         public let id: String
@@ -51,6 +68,13 @@ public struct RunProcess: Sendable {
     public private(set) var steps: [Step] = []
     public fileprivate(set) var status: String?
     public fileprivate(set) var continued = false
+    var isTerminal: Bool { status.flatMap { Execution.phases[$0] } == 2 }
+    public var active: Bool {
+        guard !continued else { return false }
+        if let status { return status == "running" }
+        return steps.last?.data["activity_only"] == .bool(true) || steps.contains(where: \.running)
+    }
+    public var showsLiveSteps: Bool { !continued && !isTerminal }
     public private(set) var calls = 0
     public private(set) var failures = 0
     public var current: [String: JSONValue] {
@@ -149,6 +173,11 @@ extension ChatMessage {
                 result.append(RunSegment(id: offset, block: block))
             }
         }
+        var presentation = inlineRunPresentation
+        for index in result.indices.reversed() where result[index].process != nil {
+            presentation.apply(to:&result[index].process!)
+            presentation.ownsLive = false
+        }
         return result
     }
 }
@@ -196,7 +225,8 @@ extension ChatRoom {
             visibleSenders[$0.id] != nil || $0.attachmentParentID.flatMap { visibleSenders[$0] } == $0.sender
         }
         var rows = [ConversationRow]()
-        var folds = [RunKey:[Int]]()
+        var lastProcessRow = [RunKey:Int]()
+        var phases = [RunKey:String]()
         var lastFold = [ProcessScope:Int]()
         var owners = [ProcessScope:[String:Int]]()
         var notices = [ChatMessage]()
@@ -282,7 +312,7 @@ extension ChatRoom {
                 let index = rows.count - 1
                 if rows[index].process == nil {
                     lastFold[scope] = index
-                    folds[scope.turn,default:[]].append(index)
+                    lastProcessRow[scope.turn] = index
                     rows[index].process = RunProcess()
                     if root.latestID != root.id {
                         rows[index].processOrigin = root
@@ -299,7 +329,7 @@ extension ChatRoom {
                 } else {
                     if lastFold[scope] != rows.count - 1 {
                         lastFold[scope] = rows.count
-                        folds[scope.turn,default:[]].append(rows.count)
+                        lastProcessRow[scope.turn] = rows.count
                         rows.append(ConversationRow(message:message,eventIDs:ids,process:RunProcess()))
                     }
                     index = rows.count - 1
@@ -314,6 +344,17 @@ extension ChatRoom {
             }
             if let destination { rows[destination].eventIDs.formUnion(ids) }
         }
+        // Mixed content stays inline. It participates in the same receipt
+        // lookup as folded rows, without moving text or approval controls.
+        var inline = Set<String>()
+        for index in rows.indices where rows[index].process == nil {
+            let message = rows[index].message
+            guard let run = message.runID, !run.isEmpty, agents.contains(message.sender),
+                  message.blocks.count > 1, message.segments.contains(where:{ $0.process != nil }) else { continue }
+            inline.insert(message.id)
+            let turn = ProcessScope(message,run:run).turn
+            lastProcessRow[turn] = max(index,lastProcessRow[turn] ?? index)
+        }
         // Codex uses a room-qualified run ID for blocks and the initiating event ID for control.
         var absorbed = Set<String>()
         var statusOwners = Set<RunKey>()
@@ -323,10 +364,13 @@ extension ChatRoom {
             for candidate in candidates.compactMap({ $0 }) {
                 statusOwners.insert(RunKey(sender:notice.sender,run:candidate,thread:notice.threadID))
             }
-            if let indices = candidates.compactMap({ $0 }).compactMap({
-                folds[RunKey(sender:notice.sender,run:$0,thread:notice.threadID)]
-            }).first, let last = indices.last {
-                for index in indices { rows[index].process?.status = data["status"]?.string }
+            if let turn = candidates.compactMap({ $0 }).map({
+                RunKey(sender:notice.sender,run:$0,thread:notice.threadID)
+            }).first(where:{ lastProcessRow[$0] != nil }), let last = lastProcessRow[turn] {
+                if let status = data["status"]?.string, let next = Execution.phases[status],
+                   next > (phases[turn].flatMap { Execution.phases[$0] } ?? -1) {
+                    phases[turn] = status
+                }
                 rows[last].eventIDs.formUnion([notice.id, notice.latestID])
             } else if data["status"] == .string("completed"), let id = data["message_id"]?.string,
                       let index = rows.lastIndex(where: { $0.eventIDs.contains(id) }),
@@ -519,16 +563,21 @@ extension ChatRoom {
         // after joins so a late tool receipt updates its original row without
         // taking live controls back from the latest visible card.
         var visibleRuns = Set<RunKey>()
-        for index in result.indices.reversed() where result[index].process != nil {
+        for index in result.indices.reversed() {
             let origin = result[index].processOrigin ?? result[index].message
-            guard let run = origin.runID, !run.isEmpty else { continue }
-            let turn = ProcessScope(origin,run:run).turn
+            guard let run = origin.runID, !run.isEmpty,
+                  result[index].process != nil || inline.contains(origin.id) else { continue }
+            let scope = ProcessScope(origin,run:run)
+            let turn = scope.turn
             statusOwners.insert(turn)
-            guard !visibleRuns.insert(turn).inserted else { continue }
-            let status = result[index].process?.status
-            if status == nil || status == "running" || status == "stopping" {
-                result[index].process?.continued = true
-                result[index].process?.status = nil
+            let end = endings[scope] ?? terminalRuns[turn]
+            let phase = phases[turn]
+            let terminal = (phase == "failed" || phase == "stopped") ? phase : end?.status
+            let presentation = RunPresentation(status:terminal ?? phase, ownsLive:visibleRuns.insert(turn).inserted)
+            if result[index].process != nil {
+                presentation.apply(to:&result[index].process!)
+            } else {
+                result[index].message.inlineRunPresentation = presentation
             }
         }
         for index in result.indices {
