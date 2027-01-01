@@ -40,6 +40,26 @@ class TimelineTest {
         }
     })
 
+    @Test fun overlapsAnyContiguousMessageButNeverADetachedEditRoot() {
+        val before = root.copy(event_id = "before", origin_server_ts = 1)
+        val saved = ChatRoom("room", previousBatch = "older").ingest(listOf(before, root, edit(20, true))).cachedHistory()!!
+        val fresh = ChatRoom("room", previousBatch = "gap").ingest(listOf(root, edit(30, false)))
+        val joined = fresh.restoreHistory(saved)
+        assertNull(joined.pendingHistory)
+        assertEquals("older", joined.previousBatch)
+        assertEquals(listOf("before", "root"), joined.messages.map { it.id })
+        assertEquals("回答30", joined.messages.last().body)
+        val detached = ChatRoom("room", previousBatch = "gap").ingest(listOf(edit(30, false))).withRoot(root)
+        assertNotNull(detached.restoreHistory(saved).pendingHistory)
+        assertNotNull(fresh.restoreHistory(detached.cachedHistory()!!, listOf(root)).pendingHistory)
+        val pending = detached.restoreHistory(saved)
+        val unrelated = pending.withHistory("gap", MessagePage(listOf(root.copy(room_id = "other")), "middle"))
+        assertNotNull(unrelated.pendingHistory)
+        val restored = unrelated.withHistory("middle", MessagePage(listOf(root), "next"))
+        assertEquals("older", restored.previousBatch)
+        assertTrue(restored.detachedRoots.isEmpty())
+    }
+
     @Test fun completedRunSurvivesSerializationAndGapRepair() {
         val run = json.parseToJsonElement("""{"blocks":[{"type":"thinking","content":"分析"},
             {"type":"tool_call","tool_name":"read","result":"结果"}]}""")
