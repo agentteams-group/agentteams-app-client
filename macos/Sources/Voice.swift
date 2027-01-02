@@ -10,6 +10,11 @@ struct VoiceSession {
     private(set) var cloud = false
     private(set) var phase = Phase.idle
     private(set) var text = ""
+    var live = LiveDictation()
+    var preview: String {
+        let parts = live.split(text)
+        return parts.prefix + parts.tail
+    }
     private(set) var id = UUID()
 
     private var requestedSend = false
@@ -65,7 +70,7 @@ struct VoiceSession {
     mutating func cancel() { self = VoiceSession() }
     mutating func insert(into draft:inout Draft) {
         guard canInsert else { return }
-        let content = VoiceDraftCommand.content(text) ?? text
+        let content = VoiceDraftCommand.content(text) ?? preview
         guard !content.isEmpty else { cancel(); return }
         if !draft.text.isEmpty && !draft.text.hasSuffix("\n") { draft.text += "\n" }
         draft.text += content
@@ -85,8 +90,89 @@ struct VoiceSession {
     private(set) var session = VoiceSession()
     private(set) var levels = Array(repeating:CGFloat(0),count:10)
 
-    func start(cloud:CoreSpeech?,language:SpeechLanguage) async {
+    typealias Correction = @MainActor (String, @escaping @MainActor @Sendable (String) -> Void) async throws -> String
+    private var correct: Correction?
+    private var ticker: Task<Void,Never>?
+    private var pending: Task<Void,Never>?
+    private var deadline: Task<Void,Never>?
+    private var partial: String?
+    private var finishing = false
+
+    private func resetCorrection() {
+        ticker?.cancel(); ticker = nil
+        pending?.cancel(); pending = nil
+        deadline?.cancel(); deadline = nil
+        partial = nil
+        pendingRaw = nil
+        finishing = false
+        correct = nil
+    }
+
+    private func tick(_ key: UUID) {
+        guard session.id == key, let correct, pending == nil else { return }
+        let text = session.text
+        let next = session.live.next(text)
+        let raw = finishing ? session.live.split(text).tail : (next ?? "")
+        guard !raw.isEmpty else {
+            if finishing { commit(key) }
+            return
+        }
+        let offset = text.count - session.live.split(text).tail.count
+        if !DictationTerms.needsCorrection(raw) {
+            session.live.accept(raw:raw,fixed:raw,current:text)
+            if finishing { commit(key) }
+            return
+        }
+        pendingPrefix = String(text.prefix(offset))
+        pendingRaw = raw
+        partial = nil
+        pending = Task { [weak self] in
+            let fixed = try? await correct(raw) { [weak self] value in
+                guard let self, !Task.isCancelled, self.session.id == key else { return }
+                self.partial = value
+            }
+            guard let self, !Task.isCancelled, self.session.id == key else { return }
+            if !self.finishing { self.deadline?.cancel() }
+            self.pending = nil
+            let current = self.session.text
+            if current.hasPrefix(self.pendingPrefix + raw) {
+                self.session.live.accept(raw:raw,fixed:fixed ?? self.partial ?? raw,current:current)
+            }
+            self.partial = nil
+            if self.finishing { self.tick(key) }
+        }
+        if !finishing {
+            setDeadline(key,raw:raw)
+        }
+    }
+
+    private func setDeadline(_ key:UUID,raw:String) {
+        deadline?.cancel()
+        deadline = Task { [weak self] in
+            do { try await Task.sleep(for:.seconds(max(1,(raw.count + 49)/50))) } catch { return }
+            guard let self,self.session.id == key else { return }
+            self.pending?.cancel()
+            self.pending = nil
+            if let segment = self.pendingRaw, self.session.text.hasPrefix(self.pendingPrefix + segment) {
+                self.session.live.accept(raw:segment,fixed:self.partial ?? segment,current:self.session.text)
+            }
+            self.partial = nil
+            if self.finishing { self.commit(key) }
+        }
+    }
+    private var pendingRaw:String?
+    private var pendingPrefix = ""
+
+    private func commit(_ key:UUID) {
+        guard key == session.id, finishing else { return }
+        resetCorrection()
+        session.result(key,text:session.text,final:true,failed:false)
+    }
+
+    func start(cloud:CoreSpeech?,language:SpeechLanguage,correction:Correction? = nil) async {
         guard !session.holdsSend else { return }
+        resetCorrection()
+        correct = language == .en ? nil : correction
         let key = session.begin(cloud:cloud != nil)
         if let active = Self.active, active !== self, active.session.holdsSend {
             session.fail(key,message:"请先结束当前语音输入。")
@@ -174,6 +260,15 @@ struct VoiceSession {
         do { engine.prepare(); try engine.start() }
         catch { endAudio(); session.fail(key,message:error.localizedDescription); return false }
         session.record(key,at:Date())
+        if correct != nil {
+            ticker = Task { [weak self] in
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for:.seconds(3)) } catch { return }
+                    guard let self, self.session.id == key, case .recording = self.session.phase else { return }
+                    self.tick(key)
+                }
+            }
+        }
         timeout = Task { [weak self] in
             do { try await Task.sleep(for:.seconds(60)) } catch { return }
             guard self?.session.id == key else { return }
@@ -184,7 +279,23 @@ struct VoiceSession {
 
     private func receive(_ key:UUID,text:String?,final:Bool,failed:Bool) {
         guard session.id == key else { return }
-        session.result(key,text:text,final:final,failed:failed)
+        guard !finishing else { return }
+        switch session.phase {
+        case .recording,.transcribing: break
+        default: return
+        }
+        if final, !failed, correct != nil, let text, !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+            ticker?.cancel()
+            if case .recording = session.phase { session.stop() }
+            session.result(key,text:text,final:false,failed:false)
+            finishing = true
+            let tail = session.live.split(session.text).tail
+            setDeadline(key,raw:tail)
+            tick(key)
+        } else {
+            if final || failed { resetCorrection() }
+            session.result(key,text:text,final:final,failed:failed)
+        }
         if final || failed {
             endAudio()
             timeout?.cancel()
@@ -225,11 +336,13 @@ struct VoiceSession {
         timeout = Task { [weak self] in
             do { try await Task.sleep(for:.seconds(15)) } catch { return }
             guard let self,self.session.id == key,self.session.phase == .transcribing else { return }
+            self.resetCorrection()
             self.session.fail(key,message:"转写超时")
             self.cancelRecognition()
         }
     }
     func cancel() {
+        resetCorrection()
         session.cancel()
         upload = nil
         timeout?.cancel()
@@ -266,7 +379,7 @@ struct VoicePanel: View {
                 Text(state.phase == .authorizing ? "准备录音…" : "正在转写…")
                 Spacer()
             case .recording(let start):
-                Text(state.text.isEmpty ? "正在聆听…" : state.text).truncationMode(.head)
+                Text(state.text.isEmpty ? "正在聆听…" : state.preview).truncationMode(.head)
                     .foregroundStyle(state.text.isEmpty ? Color.muted : .primary)
                 Spacer(minLength:0)
                 Text(start,style:.timer).monospacedDigit().fixedSize().font(.caption)
@@ -279,7 +392,7 @@ struct VoicePanel: View {
                     .buttonStyle(.plain).help("停止录音并编辑").accessibilityLabel("停止录音并编辑")
                 Button("发送",action:send).buttonStyle(Primary()).fixedSize()
             case .ready:
-                Text(state.text).lineLimit(1)
+                Text(state.preview).lineLimit(1)
                 Spacer()
                 Button("插入草稿",action:insert)
             case .failed(let message):

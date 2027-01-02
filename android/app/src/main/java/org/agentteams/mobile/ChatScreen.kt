@@ -921,8 +921,8 @@ private val messageClock = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
             Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer, capsule)
                 .border(1.dp, MaterialTheme.colorScheme.outlineVariant, capsule).padding(horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                key(destination.id, target, thread, reply, editing) {
-                    SpeechInput(ready && writable && !state.sending && !sendingFile && !failed, model, transaction to execution, append = { text, send ->
+                key(destination.id, target, thread, reply, editing, state.session?.id, room?.encrypted) {
+                    SpeechInput(ready && writable && !state.sending && !sendingFile && !failed, model, transaction to execution, dictationRoom = destination.id, append = { text, send ->
                         val content = voiceDraftContent(text)
                         if (content != null && content.isBlank()) return@SpeechInput
                         draft = listOf(draft, content ?: text).filter { it.isNotBlank() }.joinToString(" ")

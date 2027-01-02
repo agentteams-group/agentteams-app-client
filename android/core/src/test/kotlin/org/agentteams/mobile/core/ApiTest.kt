@@ -14,6 +14,21 @@ import java.util.concurrent.TimeUnit
 import kotlin.test.*
 
 class ApiTest {
+    @Test fun chatDictationUsesDraftOnly() = runBlocking {
+        for (action in listOf("send", "draft")) {
+            server.enqueue(MockResponse().setBody("""{"action":"$action","correctedText":"提交PR"}"""))
+            val context = buildJsonObject { put("language","zh") }
+            val result = api.correctDictation(session(), "提交皮啊", context)
+            assertEquals(if (action == "draft") "提交PR" else "提交皮啊", result)
+            val req = server.takeRequest()
+            assertEquals("/controller/api/v1/navigation/resolve", req.path)
+            assertEquals("Bearer test-token", req.getHeader("Authorization"))
+            assertEquals(buildJsonObject {
+                put("mode","dictation"); put("page","chat"); put("text","提交皮啊"); put("context",context)
+            }, Json.parseToJsonElement(req.body.readUtf8()))
+        }
+    }
+
     @Test fun reportingTimezoneReadsSetsAndClearsOnlyOwnPreference() = runBlocking {
         for (update in listOf(null, "Asia/Tokyo", "")) {
             server.enqueue(MockResponse().setBody("""{"timezone":"","defaultTimezone":"UTC","effectiveTimezone":"UTC"}"""))

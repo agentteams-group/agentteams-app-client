@@ -7,6 +7,7 @@ struct VoiceControls:View {
     let service:CoreSpeech
     let prepare:() -> Void
     let room: String?
+    @AppStorage private var automatic:Bool
     @AppStorage private var cloud:Bool
     @AppStorage private var language:SpeechLanguage
     @State private var showing = false
@@ -19,6 +20,7 @@ struct VoiceControls:View {
         self.voice = voice
         service = CoreSpeech(signed:signed,level:store.profile?.permissionLevel)
         let key = "speech.\(signed.account.controller.base.absoluteString).\(signed.account.userID)"
+        _automatic = AppStorage(wrappedValue:true,key + ".dictation.autoCorrect")
         _cloud = AppStorage(wrappedValue:false,key + ".dashscope")
         _language = AppStorage(wrappedValue:.zh,key + ".language")
     }
@@ -37,6 +39,9 @@ struct VoiceControls:View {
             .help("切换识别方式和语言")
             .popover(isPresented:$showing,arrowEdge:.top) {
                 VStack(spacing:0) {
+                    Toggle("中文语音输入自动纠偏",isOn:$automatic).padding()
+                    Text("非加密会话中，转写文字和少量会话上下文会发送至工作区纠偏。")
+                        .font(.caption).foregroundStyle(.secondary).frame(maxWidth:260)
                     VoicePreferences(cloud:$cloud,language:$language,access:access)
                 }
                 .task(id:"\(service.signed.account.id)-\(service.level ?? 0)") {
@@ -71,7 +76,19 @@ struct VoiceControls:View {
 
     private func record() {
         prepare()
-        Task { await voice.start(cloud:cloud ? service : nil,language:language) }
+        let id = store.selected
+        let account = service.signed.account
+        var correction: VoiceInput.Correction?
+        if automatic, let id, store.matrix.rooms[id]?.encrypted == false {
+            correction = { [weak store] text, progress in
+                guard let store, store.selected == id, store.session?.id == account.id,
+                      let chat = store.matrix.rooms[id], !chat.encrypted else { throw CancellationError() }
+                let context = chat.dictationContext(user:account.userID,
+                    task:store.records.first { $0.room == id }?.title)
+                return try await store.api.correctDictation(text,context:context,session:account,progress:progress)
+            }
+        }
+        Task { await voice.start(cloud:cloud ? service : nil,language:language,correction:correction) }
     }
 }
 
