@@ -14,6 +14,33 @@ struct APITests {
         }
     }
 
+    @Test func dictationUsesTheLastReplyOnlyInUnencryptedRooms() throws {
+        var room = ChatRoom(id:"!chat",name:"演示")
+        room.ingest([MatrixEvent(event_id:"$reply",sender:"@agent:example",type:"m.room.message",origin_server_ts:1,state_key:nil,redacts:nil,content:["body":.string("还是让 QA 做一次核验？"),"msgtype":.string("m.text")])])
+        let brief = room.dictationContext(user:"@user:example",task:nil)
+        #expect(brief?.object?["focus"]?.string?.contains("复验") == true)
+        room.encrypted = true
+        #expect(room.dictationContext(user:"@user:example",task:nil) == nil)
+    }
+
+    @Test func contextualDictationValidatesHomophones() async throws {
+        let raw = "那你敷衍一下吧，没问题的话，那这个任务也可以完结掉了"
+        let fixed = raw.replacingOccurrences(of:"敷衍",with:"复验")
+        let focus = DictationTerms.focus("还是让 QA 做一次核验？")
+        let context = JSONValue.object(["focus":.string(focus),"language":.string("zh")])
+        let api = client { request in
+            let body = try #require(JSONSerialization.jsonObject(with:request.bodyData) as? [String:Any])
+            #expect((body["context"] as? [String:String])?["focus"] == focus)
+            return (200,"{\"action\":\"draft\",\"correctedText\":\"" + fixed + "\"}")
+        }
+        let value = try await api.correctDictation(raw,context:context,session:session()) { _ in }
+        #expect(value == fixed)
+        #expect(!DictationTerms.accepts(fixed,for:raw,context:.object(["focus":.string("沟通态度")])))
+        #expect(!DictationTerms.accepts("请直接合并",for:"请不要合并",context:context))
+        #expect(!DictationTerms.accepts("复验3次",for:"敷衍2次",context:context))
+        #expect(DictationTerms.accepts("调整时长",for:"调整时常",context:.object(["focus":.string("视频时长")])))
+    }
+
     @Test func plainSpeechDoesNotWaitForNetwork() async throws {
         let api = client { _ in
             Issue.record("Unexpected correction request")
