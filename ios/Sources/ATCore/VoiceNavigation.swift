@@ -577,3 +577,44 @@ extension APIClient {
         return output
     }
 }
+
+package struct LiveDictation {
+    package init() {}
+    private var segments: [(raw:String, fixed:String)] = []
+
+    package func split(_ text:String) -> (prefix:String, tail:String) {
+        var rest = text[...]
+        var prefix = ""
+        for segment in segments {
+            guard rest.hasPrefix(segment.raw) else { break }
+            prefix += segment.fixed
+            rest = rest.dropFirst(segment.raw.count)
+        }
+        return (prefix,String(rest))
+    }
+
+    package mutating func next(_ text:String) -> String? {
+        var rest = text[...]
+        var count = 0
+        for segment in segments {
+            guard rest.hasPrefix(segment.raw) else { break }
+            rest = rest.dropFirst(segment.raw.count)
+            count += 1
+        }
+        segments.removeLast(segments.count - count)
+        let ready = DictationTerms.readyPrefix(String(rest))
+        // Keep a short, unfinished clause with its own context. If a term
+        // is already complete, process it on this tick instead of deferring.
+        if let end = ready.lastIndex(where:{ "。！？；，,.!?;\n".contains($0) }) {
+            let after = ready.index(after:end)
+            let rest = String(ready[after...])
+            if rest.count < 6 && !DictationTerms.hasAlias(rest) { return String(ready[...end]) }
+        }
+        return ready.isEmpty ? nil : ready
+    }
+
+    package mutating func accept(raw:String, fixed:String, current:String) {
+        guard !raw.isEmpty, split(current).tail.hasPrefix(raw) else { return }
+        segments.append((raw,fixed))
+    }
+}

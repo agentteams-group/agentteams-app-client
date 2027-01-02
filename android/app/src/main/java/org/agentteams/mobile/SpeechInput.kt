@@ -37,7 +37,12 @@ import kotlinx.coroutines.sync.withLock
 import org.agentteams.mobile.core.ChatExecution
 import org.agentteams.mobile.core.AccountSession
 import org.agentteams.mobile.core.DeviceDictation
+import org.agentteams.mobile.core.LiveDictation
+import org.agentteams.mobile.core.correctDictation
+import org.agentteams.mobile.core.dictationContext
 import org.agentteams.mobile.core.transcribeSpeech
+
+internal val AccountSession.dictationKey get() = "dictation.autoCorrect.$controller.$userId"
 
 // Only use a speculative transcript after the full silence window. A resumed
 // phrase invalidates it even when the decoder has already finished.
@@ -77,7 +82,7 @@ internal class LocalSpeechWindow(
 }
 
 @SuppressLint("MissingPermission") // Only called after the RECORD_AUDIO permission result.
-private suspend fun recordAudio(window: LocalSpeechWindow?, volume: (Float) -> Unit, finished: () -> Boolean) = withContext(Dispatchers.IO) {
+private suspend fun recordAudio(window: LocalSpeechWindow?, preview: ((ShortArray) -> Unit)?, volume: (Float) -> Unit, finished: () -> Boolean) = withContext(Dispatchers.IO) {
     val size = AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
     check(size > 0) { "设备无法使用麦克风" }
     val recorder = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, 16000,
@@ -87,6 +92,7 @@ private suspend fun recordAudio(window: LocalSpeechWindow?, volume: (Float) -> U
         check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "无法启动录音" }
         val samples = ShortArray(16000 * 60)
         var count = 0
+        var nextPreview = 48000
         while (!finished() && window?.finished != true && count < samples.size) {
             ensureActive()
             val read = recorder.read(samples, count, minOf(1600, samples.size - count))
@@ -96,6 +102,10 @@ private suspend fun recordAudio(window: LocalSpeechWindow?, volume: (Float) -> U
             count += read
             val level = (peak / 8000f).coerceAtMost(1f)
             volume(level)
+            if (preview != null && count >= nextPreview) {
+                nextPreview += 48000
+                preview(samples.copyOf(count))
+            }
             window?.append(samples, count, read, level)
         }
         samples.copyOf(count)
@@ -111,7 +121,7 @@ internal fun hasDeviceRecognizer(context: android.content.Context) =
 @Composable internal fun RowScope.SpeechInput(enabled: Boolean, model: AppViewModel, route: Pair<String, ChatExecution?>, append: (String, Boolean) -> Unit,
     error: (String?) -> Unit, navigation: Boolean = false,
     continuous: Boolean = false, feedback: (String) -> Unit = {}, longPress: (() -> Unit)? = null,
-    cloud: AccountSession? = null,
+    cloud: AccountSession? = null, dictationRoom: String? = null,
     normal: @Composable RowScope.(@Composable () -> Unit) -> Unit) {
     val context = LocalContext.current
     val latestRoute by rememberUpdatedState(route)
@@ -125,10 +135,15 @@ internal fun hasDeviceRecognizer(context: android.content.Context) =
     var seconds by remember { mutableIntStateOf(0) }
     var sendAfter by remember { mutableStateOf(false) }
     var dictation by remember { mutableStateOf(DeviceDictation()) }
-    val partial = dictation.partial
+    var live by remember { mutableStateOf<LiveDictation?>(null) }
+    var partial by remember { mutableStateOf("") }
+    fun refresh() { partial = live?.preview(dictation.partial) ?: dictation.partial }
+    fun checkPartial() { live?.tick(dictation.partial, ::refresh) }
     var levels by remember { mutableStateOf(List(10) { 0f }) }
     fun level(value: Float) { levels = levels.drop(1) + value }
     fun close() {
+        live?.cancel()
+        live = null
         val recognizer = active
         active = null
         recognizer?.destroy()
@@ -156,13 +171,28 @@ internal fun hasDeviceRecognizer(context: android.content.Context) =
     LaunchedEffect(busy, status == null) {
         if (!busy || status != null) return@LaunchedEffect
         seconds = 0
-        while (seconds < (if (navigation && !continuous) 12 else 60)) { delay(1000); seconds++ }
+        while (seconds < (if (navigation && !continuous) 12 else 60)) {
+            delay(1000)
+            seconds++
+            if (seconds % 3 == 0 && active != null) checkPartial()
+        }
         finish()
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
         if (!allowed) { error("请授权麦克风后重试，或继续输入文字"); return@rememberLauncherForActivityResult }
         if (!enabled || busy || latestRoute != recordedRoute) return@rememberLauncherForActivityResult
         dictation = DeviceDictation()
+        partial = ""
+        val session = model.state.value.session
+        val preferences = context.getSharedPreferences("speech", 0)
+        live = if (navigation || session == null || dictationRoom == null ||
+            !preferences.getBoolean(session.dictationKey, true)) null else LiveDictation(scope) { phrase ->
+            val state = model.state.value
+            val brief = state.matrix.rooms[dictationRoom]?.dictationContext(session.userId,
+                state.tasks.firstOrNull { it.roomId == dictationRoom || it.executionRoomId == dictationRoom }?.title)
+            if (brief == null || session.id != state.session?.id || latestRoute != recordedRoute) phrase
+            else model.api.correctDictation(session, phrase, brief)
+        }
         sendAfter = false
         levels = List(10) { 0f }
         val local = cloud == null && hasDeviceRecognizer(context)
@@ -188,7 +218,20 @@ internal fun hasDeviceRecognizer(context: android.content.Context) =
                         return transcribe(dir, samples)
                     }
                     val window = if (navigation) LocalSpeechWindow(this,continuous,cloud == null,::recognize) else null
-                    val audio = recordAudio(window, { peak ->
+                    val inference = Mutex()
+                    var previewJob: Job? = null
+                    val preview: ((ShortArray) -> Unit)? = if (navigation || cloud != null) null else { snapshot ->
+                        if (previewJob?.isActive != true) previewJob = launch {
+                            val words = runCatching { inference.withLock { recognize(snapshot) } }.getOrNull()
+                            ensureActive()
+                            if (status == null && !words.isNullOrBlank()) {
+                                dictation = dictation.update(words)
+                                refresh()
+                                checkPartial()
+                            }
+                        }
+                    }
+                    val audio = recordAudio(window, preview, { peak ->
                         if (current.isActive) level(peak)
                         if (cloud == null && navigation && peak > 0.025f) prepared.start()
                     }) { status != null }
@@ -205,7 +248,10 @@ internal fun hasDeviceRecognizer(context: android.content.Context) =
                         prepared.await().getOrThrow()
                         status = "正在本地转写…"
                     }
-                    val text = window?.transcript(audio) ?: recognize(audio)
+                    previewJob?.cancel()
+                    val raw = window?.transcript(audio) ?: inference.withLock { recognize(audio) }
+                    ensureActive()
+                    val text = live?.finish(raw) ?: raw
                     ensureActive()
                     if (text.isBlank()) error("未识别到文字，请重试") else if (latestRoute == recordedRoute) onResult(text, sendAfter)
                 } catch (failure: Exception) {
@@ -234,15 +280,34 @@ internal fun hasDeviceRecognizer(context: android.content.Context) =
                 override fun onBufferReceived(buffer: ByteArray?) {}
                 override fun onEndOfSpeech() { if (active === recognizer) status = "正在转写…" }
                 override fun onPartialResults(partialResults: Bundle?) {
-                    if (active === recognizer) dictation = dictation.update(partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull())
+                    if (active === recognizer) {
+                        dictation = dictation.update(partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull())
+                        refresh()
+                    }
                 }
                 override fun onEvent(eventType: Int, params: Bundle?) {}
                 private fun complete(text: String?, failure: String) {
                     if (active !== recognizer) return
                     val result = dictation.finish(text, navigation, sendAfter)
-                    close()
-                    if (latestRoute != recordedRoute) return
-                    if (result == null) error(failure) else onResult(result.first, result.second)
+                    val correction = live
+                    if (result == null || latestRoute != recordedRoute || correction == null) {
+                        close()
+                        if (latestRoute == recordedRoute) {
+                            if (result == null) error(failure) else onResult(result.first, result.second)
+                        }
+                        return
+                    }
+                    active = null
+                    recognizer.destroy()
+                    status = "正在转写…"
+                    recording = scope.launch(start = CoroutineStart.LAZY) {
+                        val fixed = correction.finish(result.first)
+                        ensureActive()
+                        recording = null
+                        status = null
+                        if (latestRoute == recordedRoute) onResult(fixed, result.second)
+                    }
+                    recording?.start()
                 }
                 override fun onError(code: Int) {
                     complete(null, if (continuous && (code == SpeechRecognizer.ERROR_SPEECH_TIMEOUT || code == SpeechRecognizer.ERROR_NO_MATCH)) "未听到语音" else "语音识别失败（$code），可重新录音")

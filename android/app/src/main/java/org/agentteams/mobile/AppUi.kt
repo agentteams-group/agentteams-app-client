@@ -591,6 +591,16 @@ import kotlinx.coroutines.flow.distinctUntilChanged
             Text("账号与连接", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
             key(session) { ReportingTimezoneSetting(model.api, session) }
             val preferences = LocalContext.current.getSharedPreferences("speech",0)
+            val correctionKey = session.dictationKey
+            var automatic by remember(correctionKey) { mutableStateOf(preferences.getBoolean(correctionKey,true)) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("中文语音输入自动纠偏", Modifier.weight(1f))
+                Switch(checked = automatic, onCheckedChange = {
+                    automatic = it
+                    preferences.edit().putBoolean(correctionKey,it).apply()
+                })
+            }
+            Text("非加密会话中，转写文字和少量会话上下文会发送至工作区纠偏。",style = MaterialTheme.typography.bodySmall)
             val key = session.cloudSpeechKey
             var cloud by remember(key) { mutableStateOf(preferences.getBoolean(key,false)) }
             Row(verticalAlignment = Alignment.CenterVertically) {
