@@ -396,6 +396,15 @@ extension APIClient {
 }
 
 extension ChatRoom {
+    package func dictationContext(user:String, task:String?) -> JSONValue? {
+        guard !encrypted else { return nil }
+        let last = messages.suffix(12).last {
+            $0.sender != user && $0.content["msgtype"]?.string == "m.text" &&
+            $0.content["org.agentteams.coordination"] == nil && !$0.body.isEmpty
+        }
+        return chineseSpeechContext(user:user,task:task,focus:DictationTerms.focus(last?.body ?? ""))
+    }
+
     package func chineseSpeechContext(user: String, task: String?, focus: String = "") -> JSONValue? {
         guard !encrypted else { return nil }
         let recent = messages.suffix(12).filter {
@@ -473,7 +482,24 @@ package enum DictationTerms {
         ("诶金特提姆斯","AgentTeams")
     ]
 
+    // Supply vocabulary as context only. The model must still propose an
+    // edit, and the draft must independently validate the change.
+    static func focus(_ reply:String) -> String {
+        let tail = String(reply.suffix(80))
+        let topics = [
+            (["核验","复测","验收","测试","QA","回归"],"复验、回归、验证、复测"),
+            (["发布","上线","部署","镜像"],"部署、构建、回滚、镜像"),
+            (["提交","合并","分支","评审"],"提交、合并、分支、评审")
+        ]
+        guard let topic = topics.first(where:{ $0.0.contains(where:tail.contains) }) else { return tail }
+        return "上文：" + String(tail.suffix(56)) + " 相关术语：" + topic.1
+    }
+
     package static func needsCorrection(_ text:String) -> Bool {
+        hasAlias(text) || text.unicodeScalars.lazy.filter { (0x3400...0x9fff).contains($0.value) }.prefix(2).count == 2
+    }
+
+    package static func hasAlias(_ text:String) -> Bool {
         aliases.contains { text.contains($0.0) }
     }
 
@@ -489,7 +515,20 @@ package enum DictationTerms {
         return String(text.dropLast(held))
     }
 
-    static func accepts(_ candidate:String, for original:String) -> Bool {
+    static func accepts(_ candidate:String, for original:String, context:JSONValue? = nil) -> Bool {
+        let fields = context?.object
+        let evidence = [fields?["task"]?.string ?? "",fields?["focus"]?.string ?? ""] + (fields?["recent"]?.strings ?? [])
+        let protected = "零〇一二三四五六七八九十百千万亿两兩半点壹贰叁肆伍陆柒捌玖拾佰仟萬億不没沒无無别別非勿莫未否甭禁左右上下前后後东西南北页頁"
+        func sounds(_ c:Character) -> Set<String> {
+            guard c.unicodeScalars.count == 1, let n = c.unicodeScalars.first?.value,
+                  (0x3400...0x9fff).contains(n), !protected.contains(c) else { return [] }
+            // Foundation returns only the first reading of a standalone character.
+            let readings: [Character:Set<String>] = ["长":["chang","zhang"],"行":["hang","xing"],"重":["zhong","chong"]]
+            if let alternatives = readings[c] { return alternatives }
+            guard let sound = String(c).applyingTransform(.mandarinToLatin,reverse:false) else { return [] }
+            return [sound.folding(options:.diacriticInsensitive,locale:nil)]
+        }
+        var changes = 0
         var input = original[...]
         var output = candidate[...]
         while let first = input.first {
@@ -499,7 +538,16 @@ package enum DictationTerms {
             } else if first == output.first {
                 input.removeFirst()
                 output.removeFirst()
-            } else { return false }
+            } else {
+                guard let other = output.first, changes < 4, !sounds(first).isDisjoint(with:sounds(other)) else { return false }
+                let prev = candidate[..<output.startIndex].last
+                let next = output.dropFirst().first
+                let pairs = [prev.map { String([$0,other]) }, next.map { String([other,$0]) }].compactMap { $0 }
+                guard pairs.contains(where:{ pair in evidence.contains(where:{ $0.contains(pair) }) }) else { return false }
+                changes += 1
+                input.removeFirst()
+                output.removeFirst()
+            }
         }
         return output.isEmpty
     }
@@ -513,13 +561,13 @@ extension APIClient {
         for (index,part) in parts.enumerated() {
             try Task.checkCancellation()
             let phrase = part.trimmingCharacters(in:.whitespacesAndNewlines)
-            guard DictationTerms.needsCorrection(phrase), let range = part.range(of:phrase) else { output += part; continue }
+            guard DictationTerms.hasAlias(phrase) || (context != nil && DictationTerms.needsCorrection(phrase)), let range = part.range(of:phrase) else { output += part; continue }
             var body: [String:JSONValue] = ["text":.string(phrase),"page":.string("chat"),"mode":.string("dictation")]
             body["context"] = context
             let result = try await request(VoiceIntent.self,server:session.controller,
                 path:["api","v1","navigation","resolve"],token:session.accessToken,method:"POST",body:body)
             guard result.action == "draft" else { throw URLError(.cannotParseResponse) }
-            if let fixed = result.correctedText, DictationTerms.accepts(fixed,for:phrase) {
+            if let fixed = result.correctedText, DictationTerms.accepts(fixed,for:phrase,context:context) {
                 output += part.replacingCharacters(in:range,with:fixed)
                 // Keep untouched segments verbatim even when replacements change length.
                 try Task.checkCancellation()

@@ -86,7 +86,7 @@ struct LiveDictation {
         if let end = ready.lastIndex(where:{ "。！？；，,.!?;\n".contains($0) }) {
             let after = ready.index(after:end)
             let rest = String(ready[after...])
-            if rest.count < 6 && !DictationTerms.needsCorrection(rest) { return String(ready[...end]) }
+            if rest.count < 6 && !DictationTerms.hasAlias(rest) { return String(ready[...end]) }
         }
         return ready.isEmpty ? nil : ready
     }
@@ -680,7 +680,7 @@ struct VoiceStatus: View {
                     voice.draft.live.accept(raw:raw,fixed:raw,current:text)
                     continue
                 }
-                let context = conversation.chineseSpeechContext(user:session.userID,
+                let context = conversation.dictationContext(user:session.userID,
                     task:store.tasks.first { $0.roomID == room }?.title)
                 let offset = text.count - voice.draft.live.split(text).tail.count
                 let task = Task { @MainActor in
@@ -709,7 +709,7 @@ struct VoiceStatus: View {
             guard let id = requested, automatic, let session = store.session, !store.sending(in:room),
                   let entry = store.drafts[scope], entry.text == source,
                   let conversation = store.matrix.rooms[room], !conversation.encrypted else { return }
-            let context = conversation.chineseSpeechContext(user:session.userID,
+            let context = conversation.dictationContext(user:session.userID,
                 task:store.tasks.first { $0.roomID == room }?.title)
             // Reuse a matching in-flight request. Only the words beyond
             // that request need new work, under the same overall deadline.
